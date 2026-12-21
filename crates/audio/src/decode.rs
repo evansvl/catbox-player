@@ -157,7 +157,7 @@ fn to_stereo(input: &[f32], channels: usize, out: &mut Vec<f32>) {
                 let center = frame[2] * HALF_POWER;
                 let (mut left, mut right) = (frame[0] + center, frame[1] + center);
                 let mut weight = 1.0 + HALF_POWER;
-                for pair in frame.get(4..).unwrap_or_default().chunks_exact(2) {
+                for pair in frame.get(4..).unwrap_or_default().as_chunks::<2>().0 {
                     left += pair[0] * HALF_POWER;
                     right += pair[1] * HALF_POWER;
                     weight += HALF_POWER;
