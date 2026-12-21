@@ -1,0 +1,289 @@
+//! Client for <https://catbox.moe/tools.php>.
+
+use std::io::Read;
+use std::path::Path;
+use std::thread::sleep;
+use std::time::Duration;
+
+use reqwest::StatusCode;
+use reqwest::blocking::multipart::{Form, Part};
+use reqwest::blocking::{Client, Response};
+use reqwest::header::RANGE;
+
+use crate::account::validate_album;
+use crate::{Error, FileName, Result, Userhash};
+
+/// Catbox rejects bigger files.
+pub const MAX_FILE_SIZE: u64 = 200 * 1024 * 1024;
+const GET_ATTEMPTS: u32 = 3;
+/// Slowest connection an upload is still allowed to finish on, bytes/s.
+const MIN_SPEED: u64 = 16 * 1024;
+
+/// Where catbox lives. Overridden only in tests.
+#[derive(Clone, Debug)]
+pub struct Endpoints {
+    /// Serves `/user/api.php` and album pages under `/c/`.
+    pub site: String,
+    /// Serves the files themselves.
+    pub files: String,
+}
+
+impl Default for Endpoints {
+    fn default() -> Self {
+        Self {
+            site: "https://catbox.moe".into(),
+            files: "https://files.catbox.moe".into(),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Catbox {
+    http: Client,
+    endpoints: Endpoints,
+    userhash: Userhash,
+}
+
+impl Catbox {
+    pub fn new(userhash: Userhash, endpoints: Endpoints) -> Result<Self> {
+        let http = Client::builder()
+            .user_agent(concat!("catbox-player/", env!("CARGO_PKG_VERSION")))
+            .connect_timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(60))
+            .build()?;
+        Ok(Self {
+            http,
+            endpoints,
+            userhash,
+        })
+    }
+
+    pub fn file_url(&self, file: &FileName) -> String {
+        format!("{}/{file}", self.endpoints.files)
+    }
+
+    /// Uploads a file from disk without loading it into memory.
+    pub fn upload_path(&self, path: &Path, upload_name: &str) -> Result<FileName> {
+        let file = std::fs::File::open(path).map_err(|e| Error::file(path, e))?;
+        let size = file.metadata().map_err(|e| Error::file(path, e))?.len();
+        self.upload(Part::reader_with_length(file, size), size, upload_name)
+    }
+
+    pub fn upload_bytes(&self, bytes: Vec<u8>, upload_name: &str) -> Result<FileName> {
+        let size = bytes.len() as u64;
+        self.upload(Part::bytes(bytes), size, upload_name)
+    }
+
+    fn upload(&self, part: Part, size: u64, upload_name: &str) -> Result<FileName> {
+        if size > MAX_FILE_SIZE {
+            return Err(Error::Invalid(format!(
+                "file is {} MB, catbox accepts at most 200 MB",
+                size / 1024 / 1024
+            )));
+        }
+        // Never retried: a lost answer may hide an upload that did succeed.
+        let form = self
+            .form("fileupload")
+            .part("fileToUpload", part.file_name(upload_name.to_owned()));
+        let timeout = Duration::from_secs(60 + size / MIN_SPEED);
+        let answer = self.call(form, timeout)?;
+        answer
+            .strip_prefix(&self.endpoints.files)
+            .and_then(|rest| rest.strip_prefix('/'))
+            .and_then(|name| name.parse().ok())
+            .ok_or_else(|| Error::UnexpectedResponse(excerpt(&answer)))
+    }
+
+    pub fn delete_file(&self, file: &FileName) -> Result<()> {
+        let form = self.form("deletefiles").text("files", file.to_string());
+        self.call_default(form).map(drop)
+    }
+
+    /// Returns the album's short id.
+    pub fn create_album(&self, title: &str, description: &str, file: &FileName) -> Result<String> {
+        let form = self
+            .form("createalbum")
+            .text("title", title.to_owned())
+            .text("desc", description.to_owned())
+            .text("files", file.to_string());
+        let answer = self.call_default(form)?;
+        parse_album_url(&answer).ok_or_else(|| Error::UnexpectedResponse(excerpt(&answer)))
+    }
+
+    pub fn add_to_album(&self, album: &str, file: &FileName) -> Result<()> {
+        self.edit_album("addtoalbum", album, file)
+    }
+
+    pub fn remove_from_album(&self, album: &str, file: &FileName) -> Result<()> {
+        self.edit_album("removefromalbum", album, file)
+    }
+
+    fn edit_album(&self, reqtype: &'static str, album: &str, file: &FileName) -> Result<()> {
+        let form = self
+            .form(reqtype)
+            .text("short", album.to_owned())
+            .text("files", file.to_string());
+        self.call_default(form).map(drop)
+    }
+
+    /// Lists an album's files. The API has no request for this, so the public
+    /// album page is read instead.
+    pub fn album_files(&self, album: &str) -> Result<Vec<FileName>> {
+        validate_album(album)?;
+        let url = format!("{}/c/{album}", self.endpoints.site);
+        let page = retrying(|| Ok(self.get(&url, None, "album")?.text()?))?;
+        Ok(parse_album_page(&page, &self.endpoints.files))
+    }
+
+    /// Reads a whole small file into memory.
+    pub fn read_file(&self, file: &FileName, max_size: u64) -> Result<Vec<u8>> {
+        let url = self.file_url(file);
+        retrying(|| {
+            let mut out = Vec::new();
+            let response = self.get(&url, None, file.as_str())?;
+            let expected = response.content_length();
+            response
+                .take(max_size + 1)
+                .read_to_end(&mut out)
+                .map_err(Error::Interrupted)?;
+            if out.len() as u64 > max_size {
+                return Err(Error::Invalid(format!("{file} is unexpectedly large")));
+            }
+            if expected.is_some_and(|n| n != out.len() as u64) {
+                return Err(Error::Interrupted(std::io::ErrorKind::UnexpectedEof.into()));
+            }
+            Ok(out)
+        })
+    }
+
+    /// Opens a file for reading from `offset`. The caller must check the status:
+    /// 206 continues from the offset, 200 starts over.
+    pub(crate) fn open_file(&self, file: &FileName, offset: u64) -> Result<Response> {
+        let range = (offset > 0).then_some(offset);
+        self.get(&self.file_url(file), range, file.as_str())
+    }
+
+    fn get(&self, url: &str, offset: Option<u64>, what: &str) -> Result<Response> {
+        let mut request = self
+            .http
+            .get(url)
+            .timeout(Duration::from_secs(60 + MAX_FILE_SIZE / MIN_SPEED));
+        if let Some(offset) = offset {
+            request = request.header(RANGE, format!("bytes={offset}-"));
+        }
+        let response = request.send()?;
+        match response.status() {
+            status if status.is_success() => Ok(response),
+            StatusCode::NOT_FOUND | StatusCode::GONE => Err(Error::NotFound(what.to_owned())),
+            status if is_temporary(status) => Err(Error::Unavailable(status.as_u16())),
+            status => Err(Error::Rejected {
+                status: status.as_u16(),
+                message: what.to_owned(),
+            }),
+        }
+    }
+
+    fn form(&self, reqtype: &'static str) -> Form {
+        Form::new()
+            .text("reqtype", reqtype)
+            .text("userhash", self.userhash.expose().to_owned())
+    }
+
+    fn call_default(&self, form: Form) -> Result<String> {
+        self.call(form, Duration::from_secs(60))
+    }
+
+    fn call(&self, form: Form, timeout: Duration) -> Result<String> {
+        let response = self
+            .http
+            .post(format!("{}/user/api.php", self.endpoints.site))
+            .multipart(form)
+            .timeout(timeout)
+            .send()?;
+        let status = response.status();
+        let body = response.text()?;
+        if status.is_success() {
+            Ok(body.trim().to_owned())
+        } else if is_temporary(status) {
+            Err(Error::Unavailable(status.as_u16()))
+        } else {
+            Err(Error::Rejected {
+                status: status.as_u16(),
+                message: excerpt(&body),
+            })
+        }
+    }
+}
+
+fn is_temporary(status: StatusCode) -> bool {
+    status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS
+}
+
+fn retrying<T>(mut attempt: impl FnMut() -> Result<T>) -> Result<T> {
+    let mut tries = 1;
+    loop {
+        match attempt() {
+            Err(error) if error.is_transient() && tries < GET_ATTEMPTS => {
+                sleep(Duration::from_millis(400 << tries));
+                tries += 1;
+            }
+            result => return result,
+        }
+    }
+}
+
+fn excerpt(text: &str) -> String {
+    text.trim().chars().take(200).collect()
+}
+
+/// Accepts `https://catbox.moe/c/pd412w` and returns `pd412w`.
+pub fn parse_album_url(url: &str) -> Option<String> {
+    let (_, short) = url.trim().trim_end_matches('/').rsplit_once("/c/")?;
+    validate_album(short).ok()?;
+    Some(short.to_owned())
+}
+
+/// Collects links to `<files>/<name>` in page order. Thumbnails live one level
+/// deeper and are therefore not valid file names.
+fn parse_album_page(page: &str, files: &str) -> Vec<FileName> {
+    let mut found: Vec<FileName> = Vec::new();
+    for rest in page.split(files).skip(1) {
+        let Some(rest) = rest.strip_prefix('/') else {
+            continue;
+        };
+        let end = rest.find(['\'', '"', '<', '>', ' ']).unwrap_or(rest.len());
+        if let Ok(name) = rest[..end].parse::<FileName>()
+            && !found.contains(&name)
+        {
+            found.push(name);
+        }
+    }
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_real_album_markup() {
+        // Copied from https://catbox.moe/c/pd412w, the album in catbox's docs.
+        let page = "<meta property='og:image' content='https://files.catbox.moe/c19d8a.jpg' />
+<a href='https://files.catbox.moe/c19d8a.jpg'  data-fancybox='gallery'><img src='https://files.catbox.moe/thumbs/t_c19d8a.jpg' loading='lazy'></a><a href='https://files.catbox.moe/f9cb5d.gif'  data-fancybox='gallery'><img src='https://files.catbox.moe/f9cb5d.gif' loading='lazy'></a>
+<a href='https://files.catbox.moe/c19d8a.jpg' target='_blank'>https://files.catbox.moe/c19d8a.jpg</a><br>";
+        let names: Vec<_> = parse_album_page(page, "https://files.catbox.moe")
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(names, ["c19d8a.jpg", "f9cb5d.gif"]);
+    }
+
+    #[test]
+    fn parses_album_urls() {
+        assert_eq!(
+            parse_album_url("https://catbox.moe/c/pd412w\n").as_deref(),
+            Some("pd412w")
+        );
+        assert_eq!(parse_album_url("No files given."), None);
+    }
+}

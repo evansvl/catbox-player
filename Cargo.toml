@@ -1,0 +1,13 @@
+[workspace]
+resolver = "3"
+members = ["crates/core", "crates/cli", "crates/fake-catbox"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+repository = "https://github.com/evansvl/catbox-player"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"

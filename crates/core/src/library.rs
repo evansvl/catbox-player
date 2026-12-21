@@ -1,0 +1,243 @@
+use std::path::Path;
+
+use crate::account::{Account, Userhash};
+use crate::cache::Cache;
+use crate::crypto::Cipher;
+use crate::media::{Tags, audio_extension, hash_file, read_tags};
+use crate::store::{LIKE, PLAYLIST, Store, TRACK, random_id};
+use crate::sync::{self, AlbumStorage, SyncReport};
+use crate::{Catbox, Error, FileName, Playlist, Result, Track};
+
+/// The music library of one device.
+pub struct Library {
+    store: Store,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum AddOutcome {
+    Added(Track),
+    /// The same file is already in the library; nothing was uploaded.
+    AlreadyThere(Track),
+}
+
+impl Library {
+    pub fn open(database: &Path) -> Result<Self> {
+        Ok(Self {
+            store: Store::open(database)?,
+        })
+    }
+
+    /// Starts a new shared library and returns the account to pair others with.
+    pub fn create_shared(&mut self, userhash: Userhash, catbox: &Catbox) -> Result<Account> {
+        let album = sync::create(&mut self.store, &Cipher::new(&userhash), catbox)?;
+        Ok(Account { userhash, album })
+    }
+
+    /// Joins a library created on another device, merging both.
+    pub fn join(&mut self, account: &Account, catbox: &Catbox) -> Result<SyncReport> {
+        sync::join(&mut self.store, account, catbox)
+    }
+
+    pub fn sync(&mut self, account: &Account, catbox: &Catbox) -> Result<SyncReport> {
+        sync::sync(
+            &mut self.store,
+            &Cipher::new(&account.userhash),
+            &AlbumStorage::new(catbox, &account.album),
+        )
+    }
+
+    pub fn has_unsynced_changes(&self) -> Result<bool> {
+        self.store.has_unpublished_changes()
+    }
+
+    /// Uploads an audio file and adds it to the library.
+    pub fn upload(&mut self, path: &Path, catbox: &Catbox) -> Result<AddOutcome> {
+        let extension = audio_extension(path)
+            .ok_or_else(|| Error::Invalid(format!("{}: not an audio file", path.display())))?;
+        // Reading tags first also catches files that are not really audio.
+        let tags = read_tags(path)?;
+        let (sha256, size) = hash_file(path)?;
+        if let Some(track) = self.find_by_hash(&sha256)? {
+            return Ok(AddOutcome::AlreadyThere(track));
+        }
+        // The original name could be private; catbox only needs the extension.
+        let file = catbox.upload_path(path, &format!("track.{extension}"))?;
+        let fallback = path.file_stem().map(|s| s.to_string_lossy().into_owned());
+        self.add(file, fallback, tags, sha256, size)
+    }
+
+    /// Adds a file that is already on catbox.
+    pub fn import(
+        &mut self,
+        file: &FileName,
+        catbox: &Catbox,
+        cache: &Cache,
+    ) -> Result<AddOutcome> {
+        if let Some(track) = self.track(file)? {
+            return Ok(AddOutcome::AlreadyThere(track));
+        }
+        if audio_extension(Path::new(file.as_str())).is_none() {
+            return Err(Error::Invalid(format!("{file}: not an audio file")));
+        }
+        let path = cache.fetch_unverified(catbox, file)?;
+        let tags = read_tags(&path)?;
+        let (sha256, size) = hash_file(&path)?;
+        if let Some(track) = self.find_by_hash(&sha256)? {
+            cache.remove(file)?;
+            return Ok(AddOutcome::AlreadyThere(track));
+        }
+        self.add(file.clone(), None, tags, sha256, size)
+    }
+
+    fn add(
+        &mut self,
+        file: FileName,
+        fallback_title: Option<String>,
+        tags: Tags,
+        sha256: String,
+        size: u64,
+    ) -> Result<AddOutcome> {
+        let track = Track {
+            title: tags
+                .title
+                .or(fallback_title)
+                .unwrap_or_else(|| file.to_string()),
+            file,
+            artist: tags.artist,
+            album: tags.album,
+            track_number: tags.track_number,
+            disc_number: tags.disc_number,
+            duration_ms: tags.duration_ms,
+            size,
+            sha256,
+            extra: Default::default(),
+        };
+        self.store.put(TRACK, track.file.as_str(), Some(&track))?;
+        Ok(AddOutcome::Added(track))
+    }
+
+    /// All tracks by artist, album, disc, number and title. A record this
+    /// version cannot read is left out but kept in the database.
+    pub fn tracks(&self) -> Result<Vec<Track>> {
+        let mut tracks: Vec<Track> = self
+            .store
+            .all(TRACK)?
+            .iter()
+            .filter_map(|(id, json)| parse_track(id, json))
+            .collect();
+        tracks.sort_by_cached_key(|t| {
+            (
+                t.artist.as_deref().map(str::to_lowercase),
+                t.album.as_deref().map(str::to_lowercase),
+                t.disc_number,
+                t.track_number,
+                t.title.to_lowercase(),
+                t.file.clone(),
+            )
+        });
+        Ok(tracks)
+    }
+
+    /// Tracks whose title, artist and album together contain every word.
+    pub fn search(&self, query: &str) -> Result<Vec<Track>> {
+        let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+        let mut tracks = self.tracks()?;
+        tracks.retain(|t| {
+            let text = [
+                Some(t.title.as_str()),
+                t.artist.as_deref(),
+                t.album.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join("\n")
+            .to_lowercase();
+            words.iter().all(|w| text.contains(w))
+        });
+        Ok(tracks)
+    }
+
+    pub fn track(&self, file: &FileName) -> Result<Option<Track>> {
+        let json = self.store.get(TRACK, file.as_str())?;
+        Ok(json.and_then(|json| parse_track(file.as_str(), &json)))
+    }
+
+    fn find_by_hash(&self, sha256: &str) -> Result<Option<Track>> {
+        Ok(self.tracks()?.into_iter().find(|t| t.sha256 == sha256))
+    }
+
+    /// Saves edited tags.
+    pub fn update_track(&mut self, track: &Track) -> Result<()> {
+        self.require(&track.file)?;
+        self.store.put(TRACK, track.file.as_str(), Some(track))
+    }
+
+    /// Removes a track from the library on all devices. The file stays on
+    /// catbox; see [`Catbox::delete_file`].
+    pub fn remove_track(&mut self, file: &FileName) -> Result<()> {
+        self.require(file)?;
+        self.store.put(TRACK, file.as_str(), None::<&Track>)?;
+        self.set_liked_record(file, false)
+    }
+
+    pub fn set_liked(&mut self, file: &FileName, liked: bool) -> Result<()> {
+        self.require(file)?;
+        self.set_liked_record(file, liked)
+    }
+
+    fn set_liked_record(&mut self, file: &FileName, liked: bool) -> Result<()> {
+        self.store.put(LIKE, file.as_str(), liked.then_some(&true))
+    }
+
+    pub fn is_liked(&self, file: &FileName) -> Result<bool> {
+        Ok(self.store.get(LIKE, file.as_str())?.is_some())
+    }
+
+    pub fn create_playlist(&mut self, name: &str) -> Result<Playlist> {
+        let playlist = Playlist {
+            id: random_id(),
+            name: name.to_owned(),
+            tracks: Vec::new(),
+            extra: Default::default(),
+        };
+        self.save_playlist(&playlist)?;
+        Ok(playlist)
+    }
+
+    /// Stores name and order as a whole: if two devices edit one playlist
+    /// before syncing, the later edit wins.
+    pub fn save_playlist(&mut self, playlist: &Playlist) -> Result<()> {
+        self.store.put(PLAYLIST, &playlist.id, Some(playlist))
+    }
+
+    pub fn remove_playlist(&mut self, id: &str) -> Result<()> {
+        self.store.put(PLAYLIST, id, None::<&Playlist>)
+    }
+
+    pub fn playlists(&self) -> Result<Vec<Playlist>> {
+        let mut playlists: Vec<Playlist> = self
+            .store
+            .all(PLAYLIST)?
+            .into_iter()
+            .filter_map(|(id, json)| {
+                let playlist: Playlist = serde_json::from_str(&json).ok()?;
+                Some(Playlist { id, ..playlist })
+            })
+            .collect();
+        playlists.sort_by_cached_key(|p| (p.name.to_lowercase(), p.id.clone()));
+        Ok(playlists)
+    }
+
+    fn require(&self, file: &FileName) -> Result<()> {
+        match self.track(file)? {
+            Some(_) => Ok(()),
+            None => Err(Error::Invalid(format!("{file} is not in the library"))),
+        }
+    }
+}
+
+fn parse_track(id: &str, json: &str) -> Option<Track> {
+    let track: Track = serde_json::from_str(json).ok()?;
+    (track.file.as_str() == id).then_some(track)
+}

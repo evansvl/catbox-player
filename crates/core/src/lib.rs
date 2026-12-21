@@ -1,0 +1,22 @@
+//! Everything the desktop and Android players share: the catbox.moe API,
+//! the local library, encrypted sync through an album, and the track cache.
+//!
+//! All calls block; run them off the UI thread.
+
+pub mod account;
+pub mod cache;
+pub mod catbox;
+mod crypto;
+mod error;
+pub mod library;
+pub mod media;
+pub mod model;
+mod store;
+pub mod sync;
+
+pub use account::{Account, Userhash};
+pub use catbox::{Catbox, Endpoints};
+pub use error::{Error, Result};
+pub use library::{AddOutcome, Library};
+pub use model::{FileName, Playlist, Track};
+pub use sync::SyncReport;

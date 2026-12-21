@@ -1,0 +1,286 @@
+//! An in-memory catbox.moe for tests: the documented API requests, album pages
+//! with the real markup, and file serving with `Range` support. How the real
+//! service words its answers to edits is not documented; those texts are guesses
+//! and the client must not depend on them.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::JoinHandle;
+
+use tiny_http::{Header, Method, Request, Response, Server};
+
+#[derive(Default)]
+pub struct State {
+    pub files: BTreeMap<String, Vec<u8>>,
+    pub albums: BTreeMap<String, Vec<String>>,
+    /// API requests in order: request type and the names it was given.
+    pub calls: Vec<(String, String)>,
+    /// `Range` headers received.
+    pub ranges: Vec<String>,
+    /// Request types that answer 503, while the request may still be applied.
+    pub failing: Vec<Failure>,
+    counter: u32,
+}
+
+pub struct Failure {
+    pub reqtype: &'static str,
+    /// Whether the server does the work before failing to answer.
+    pub applied: bool,
+}
+
+pub struct FakeCatbox {
+    server: Arc<Server>,
+    state: Arc<Mutex<State>>,
+    thread: Option<JoinHandle<()>>,
+    pub url: String,
+}
+
+impl FakeCatbox {
+    /// Accepts edits only with this userhash.
+    pub fn start(userhash: &str) -> Self {
+        let server = Arc::new(Server::http("127.0.0.1:0").expect("bind"));
+        let url = format!("http://{}", server.server_addr().to_ip().expect("ip"));
+        let state = Arc::new(Mutex::new(State::default()));
+        let thread = std::thread::spawn({
+            let (server, state) = (server.clone(), state.clone());
+            let (url, userhash) = (url.clone(), userhash.to_owned());
+            move || {
+                for request in server.incoming_requests() {
+                    handle(request, &mut state.lock().unwrap(), &url, &userhash);
+                }
+            }
+        });
+        Self {
+            server,
+            state,
+            thread: Some(thread),
+            url,
+        }
+    }
+
+    /// Do not hold this while the client makes a request.
+    pub fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap()
+    }
+
+    pub fn calls(&self, reqtype: &str) -> usize {
+        self.state()
+            .calls
+            .iter()
+            .filter(|(r, _)| r == reqtype)
+            .count()
+    }
+}
+
+impl Drop for FakeCatbox {
+    fn drop(&mut self) {
+        self.server.unblock();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn handle(mut request: Request, state: &mut State, url: &str, userhash: &str) {
+    let path = request.url().to_owned();
+    if *request.method() == Method::Post && path == "/user/api.php" {
+        let fields = read_multipart(&mut request);
+        let (status, body) = api(state, url, userhash, &fields);
+        let _ = request.respond(Response::from_string(body).with_status_code(status));
+    } else if let Some(album) = path.strip_prefix("/c/") {
+        let response = match state.albums.get(album) {
+            Some(files) => Response::from_string(album_page(url, files)),
+            None => Response::from_string("404").with_status_code(404),
+        };
+        let _ = request.respond(response);
+    } else {
+        serve_file(request, state, path.trim_start_matches('/'));
+    }
+}
+
+fn serve_file(request: Request, state: &mut State, name: &str) {
+    let range = request
+        .headers()
+        .iter()
+        .find(|h| h.field.equiv("Range"))
+        .map(|h| h.value.to_string());
+    let Some(data) = state.files.get(name) else {
+        let _ = request.respond(Response::from_string("404").with_status_code(404));
+        return;
+    };
+    let Some(range) = range else {
+        let _ = request.respond(Response::from_data(data.clone()));
+        return;
+    };
+    let start: usize = range
+        .strip_prefix("bytes=")
+        .and_then(|r| r.strip_suffix('-'))
+        .and_then(|r| r.parse().ok())
+        .expect("bytes=N-");
+    state.ranges.push(range);
+    let _ = if start >= data.len() {
+        request.respond(Response::from_string("").with_status_code(416))
+    } else {
+        let content_range = format!("bytes {start}-{}/{}", data.len() - 1, data.len());
+        request.respond(
+            Response::from_data(&data[start..])
+                .with_status_code(206)
+                .with_header(Header::from_bytes("Content-Range", content_range).unwrap()),
+        )
+    };
+}
+
+fn api(
+    state: &mut State,
+    url: &str,
+    userhash: &str,
+    fields: &BTreeMap<String, Vec<u8>>,
+) -> (u16, String) {
+    let text = |key: &str| {
+        fields
+            .get(key)
+            .map(|v| String::from_utf8_lossy(v).into_owned())
+            .unwrap_or_default()
+    };
+    let reqtype = text("reqtype");
+    let files = text("files");
+    state.calls.push((reqtype.clone(), files.clone()));
+    let failure = state
+        .failing
+        .iter()
+        .position(|f| f.reqtype == reqtype)
+        .map(|i| state.failing.remove(i));
+    if failure.as_ref().is_some_and(|f| !f.applied) {
+        return (503, "unavailable".into());
+    }
+    let answer = if text("userhash") != userhash {
+        (412, "Invalid userhash.".into())
+    } else {
+        apply(state, url, &reqtype, &text("short"), &files, fields)
+    };
+    match failure {
+        Some(_) => (503, "unavailable".into()),
+        None => answer,
+    }
+}
+
+fn apply(
+    state: &mut State,
+    url: &str,
+    reqtype: &str,
+    short: &str,
+    files: &str,
+    fields: &BTreeMap<String, Vec<u8>>,
+) -> (u16, String) {
+    let names: Vec<String> = files.split(' ').map(str::to_owned).collect();
+    let refuse = |why: &str| (412, why.to_owned());
+    match reqtype {
+        "fileupload" => {
+            let extension = String::from_utf8_lossy(&fields["fileToUpload.filename"])
+                .rsplit_once('.')
+                .expect("extension")
+                .1
+                .to_owned();
+            state.counter += 1;
+            let name = format!("f{:05}.{extension}", state.counter);
+            state
+                .files
+                .insert(name.clone(), fields["fileToUpload"].clone());
+            (200, format!("{url}/{name}"))
+        }
+        "deletefiles" => {
+            for name in &names {
+                if state.files.remove(name).is_none() {
+                    return refuse("File doesn't exist?");
+                }
+            }
+            (200, "Files successfully deleted.".into())
+        }
+        "createalbum" => {
+            state.counter += 1;
+            let short = format!("a{:05}", state.counter);
+            state.albums.insert(short.clone(), names);
+            (200, format!("{url}/c/{short}"))
+        }
+        "addtoalbum" | "removefromalbum" => {
+            let Some(album) = state.albums.get_mut(short) else {
+                return refuse("No album found for user specified.");
+            };
+            album.retain(|f| !names.contains(f));
+            if reqtype == "addtoalbum" {
+                album.extend(names);
+            }
+            (200, format!("{url}/c/{short}"))
+        }
+        _ => refuse("No request type given?"),
+    }
+}
+
+fn album_page(url: &str, files: &[String]) -> String {
+    let links: String = files
+        .iter()
+        .map(|f| format!("<a href='{url}/{f}' target='_blank'>{url}/{f}</a><br>"))
+        .collect();
+    format!("<!DOCTYPE html><html><title>Catbox Collection</title><body>{links}</body></html>")
+}
+
+fn read_multipart(request: &mut Request) -> BTreeMap<String, Vec<u8>> {
+    let content_type = request
+        .headers()
+        .iter()
+        .find(|h| h.field.equiv("Content-Type"))
+        .map(|h| h.value.to_string())
+        .expect("content type");
+    let boundary = content_type.split_once("boundary=").expect("boundary").1;
+    let delimiter = format!("\r\n--{}", boundary.trim_matches('"'));
+    // A leading CRLF makes the first delimiter look like the others.
+    let mut body = b"\r\n".to_vec();
+    request.as_reader().read_to_end(&mut body).expect("body");
+
+    let mut fields = BTreeMap::new();
+    let mut rest = &body[..];
+    while let Some(start) = find(rest, delimiter.as_bytes()) {
+        let part = &rest[start + delimiter.len()..];
+        if part.starts_with(b"--") {
+            break;
+        }
+        let end = find(part, delimiter.as_bytes()).expect("closing boundary");
+        let split = find(part, b"\r\n\r\n").expect("part headers");
+        let headers = String::from_utf8_lossy(&part[..split]).into_owned();
+        let attribute = |key: &str| {
+            let (_, value) = headers.split_once(&format!("{key}=\""))?;
+            Some(value.split('"').next()?.to_owned())
+        };
+        let name = attribute(" name").expect("field name");
+        if let Some(filename) = attribute("filename") {
+            fields.insert(format!("{name}.filename"), filename.into_bytes());
+        }
+        fields.insert(name, part[split + 4..end].to_vec());
+        rest = &part[end..];
+    }
+    fields
+}
+
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+/// A short silent WAV; `seed` makes the bytes unique.
+pub fn wav(seed: u8) -> Vec<u8> {
+    let samples = [seed; 8000];
+    let mut out = Vec::new();
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + samples.len() as u32).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    out.extend_from_slice(&1u16.to_le_bytes()); // mono
+    out.extend_from_slice(&8000u32.to_le_bytes());
+    out.extend_from_slice(&8000u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&8u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&(samples.len() as u32).to_le_bytes());
+    out.extend_from_slice(&samples);
+    out
+}
