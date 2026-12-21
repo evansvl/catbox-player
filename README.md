@@ -14,7 +14,7 @@
 
 ## Плеер для ПК
 
-Готовые сборки лежат в артефактах последнего запуска [CI](https://github.com/evansvl/catbox-player/actions). Собрать самому (на Linux нужен пакет `libasound2-dev`):
+Готовые сборки лежат в артефактах последнего запуска [CI](https://github.com/evansvl/catbox-player/actions). Собрать самому (на Linux нужен пакет `libasound2-dev libfontconfig-dev`):
 
 ```bash
 cargo run --release -p catbox-desktop
