@@ -2,7 +2,7 @@
 //! is complete and verified; interrupted downloads resume.
 
 use std::fs::{self, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -124,13 +124,17 @@ impl Cache {
         let expected = response.content_length().map(|n| n + total);
         progress(total);
         // Starting over truncates instead of recreating: a reader may already
-        // hold the file open.
+        // hold the file open. Append mode would not do, as Windows refuses to
+        // change the length of a file opened that way.
         let mut out = OpenOptions::new()
             .create(true)
-            .append(true)
+            .write(true)
+            .truncate(false)
             .open(&part)
             .map_err(|e| Error::file(&part, e))?;
-        out.set_len(total).map_err(|e| Error::file(&part, e))?;
+        out.set_len(total)
+            .and_then(|()| out.seek(SeekFrom::Start(total)))
+            .map_err(|e| Error::file(&part, e))?;
         let mut buffer = vec![0u8; 64 * 1024];
         loop {
             let n = response.read(&mut buffer).map_err(Error::Interrupted)?;
