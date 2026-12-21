@@ -1,8 +1,8 @@
-use std::fs;
-use std::io::{IsTerminal, Write};
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
+use catbox_core::account::create_private_dir;
 use catbox_core::cache::Cache;
 use catbox_core::catbox::parse_album_url;
 use catbox_core::media::audio_extension;
@@ -108,7 +108,7 @@ fn main() -> Result<()> {
             .context("cannot find the data folder, use --data-dir")?
             .join("catbox-player"),
     };
-    create_private_dir(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    create_private_dir(&dir)?;
     let endpoints = cli.server.map_or_else(Endpoints::default, |url| Endpoints {
         site: url.clone(),
         files: url,
@@ -354,9 +354,8 @@ impl App {
     }
 
     fn account(&self) -> Result<Account> {
-        let text = fs::read_to_string(self.account_path())
-            .context("no account on this device; run `init` or `join` first")?;
-        Ok(text.parse()?)
+        Account::load(&self.account_path())?
+            .context("no account on this device; run `init` or `join` first")
     }
 
     fn ensure_no_account(&self) -> Result<()> {
@@ -369,30 +368,8 @@ impl App {
     }
 
     fn save_account(&self, account: &Account) -> Result<()> {
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let path = self.account_path();
-        options
-            .open(&path)
-            .and_then(|mut file| file.write_all(account.pair_code().as_bytes()))
-            .with_context(|| format!("cannot write {}", path.display()))
+        Ok(account.save(&self.account_path())?)
     }
-}
-
-fn create_private_dir(dir: &Path) -> std::io::Result<()> {
-    let mut builder = fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.create(dir)
 }
 
 /// Secrets come from the terminal, stdin or the environment, never from

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/audio", "crates/core", "crates/cli", "crates/fake-catbox"]
+members = ["crates/audio", "crates/core", "crates/cli", "crates/desktop", "crates/fake-catbox"]
 
 [workspace.package]
 version = "0.1.0"

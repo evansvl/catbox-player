@@ -17,3 +17,26 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+
+  build:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - run: cargo build --release --locked -p catbox-desktop -p catbox-cli
+      - uses: actions/upload-artifact@v4
+        with:
+          name: catbox-player-${{ runner.os }}
+          if-no-files-found: error
+          path: |
+            target/release/catbox-player
+            target/release/catbox-player-desktop
+            target/release/catbox-player.exe
+            target/release/catbox-player-desktop.exe

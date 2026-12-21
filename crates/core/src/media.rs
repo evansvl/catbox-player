@@ -1,7 +1,7 @@
 //! Reading local audio files.
 
 use std::fmt::Write as _;
-use std::io::Read;
+use std::io::{Read, Seek};
 use std::path::Path;
 
 use lofty::prelude::*;
@@ -51,6 +51,20 @@ pub(crate) fn read_tags(path: &Path) -> Result<Tags> {
         tags.disc_number = tag.disk();
     }
     Ok(tags)
+}
+
+/// Encoded cover picture embedded in an audio file, if any.
+pub fn read_cover(source: impl Read + Seek) -> Option<Vec<u8>> {
+    let file = lofty::probe::Probe::new(std::io::BufReader::new(source))
+        .guess_file_type()
+        .ok()?
+        .read()
+        .ok()?;
+    let pictures = || file.tags().iter().flat_map(|tag| tag.pictures());
+    let front = pictures().find(|p| p.pic_type() == lofty::picture::PictureType::CoverFront);
+    front
+        .or_else(|| pictures().next())
+        .map(|picture| picture.data().to_vec())
 }
 
 /// Hex SHA-256 and size of a file.

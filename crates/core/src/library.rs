@@ -1,4 +1,7 @@
+use std::collections::HashSet;
 use std::path::Path;
+
+use serde::{Deserialize, Serialize};
 
 use crate::account::{Account, Userhash};
 use crate::cache::Cache;
@@ -44,6 +47,15 @@ impl Library {
             &Cipher::new(&account.userhash),
             &AlbumStorage::new(catbox, &account.album),
         )
+    }
+
+    /// A preference of this device; never synced.
+    pub fn setting<T: for<'de> Deserialize<'de>>(&self, name: &str) -> Result<Option<T>> {
+        self.store.meta(&format!("setting.{name}"))
+    }
+
+    pub fn set_setting(&self, name: &str, value: &impl Serialize) -> Result<()> {
+        self.store.set_meta(&format!("setting.{name}"), value)
     }
 
     pub fn has_unsynced_changes(&self) -> Result<bool> {
@@ -140,21 +152,8 @@ impl Library {
 
     /// Tracks whose title, artist and album together contain every word.
     pub fn search(&self, query: &str) -> Result<Vec<Track>> {
-        let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
         let mut tracks = self.tracks()?;
-        tracks.retain(|t| {
-            let text = [
-                Some(t.title.as_str()),
-                t.artist.as_deref(),
-                t.album.as_deref(),
-            ]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join("\n")
-            .to_lowercase();
-            words.iter().all(|w| text.contains(w))
-        });
+        tracks.retain(|t| t.matches(query));
         Ok(tracks)
     }
 
@@ -192,6 +191,11 @@ impl Library {
 
     pub fn is_liked(&self, file: &FileName) -> Result<bool> {
         Ok(self.store.get(LIKE, file.as_str())?.is_some())
+    }
+
+    pub fn liked(&self) -> Result<HashSet<FileName>> {
+        let liked = self.store.all(LIKE)?;
+        Ok(liked.iter().filter_map(|(id, _)| id.parse().ok()).collect())
     }
 
     pub fn create_playlist(&mut self, name: &str) -> Result<Playlist> {

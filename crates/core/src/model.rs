@@ -83,6 +83,21 @@ pub struct Track {
     pub extra: Map<String, Value>,
 }
 
+impl Track {
+    /// Whether title, artist and album together contain every word.
+    pub fn matches(&self, query: &str) -> bool {
+        if query.trim().is_empty() {
+            return true;
+        }
+        let artist = self.artist.as_deref().unwrap_or_default();
+        let album = self.album.as_deref().unwrap_or_default();
+        let text = format!("{}\n{artist}\n{album}", self.title).to_lowercase();
+        query
+            .split_whitespace()
+            .all(|word| text.contains(&word.to_lowercase()))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Playlist {
     /// Stored as the record id, not in the value.

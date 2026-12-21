@@ -1,4 +1,7 @@
 use std::fmt;
+use std::fs;
+use std::io::{self, Write};
+use std::path::Path;
 use std::str::FromStr;
 
 use crate::{Error, Result};
@@ -51,6 +54,30 @@ impl Account {
     pub fn pair_code(&self) -> String {
         format!("{PAIR_PREFIX}.{}.{}", self.userhash.expose(), self.album)
     }
+
+    /// Reads an account written by [`save`](Self::save), if there is one.
+    pub fn load(path: &Path) -> Result<Option<Self>> {
+        match fs::read_to_string(path) {
+            Ok(text) => text.parse().map(Some),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(Error::file(path, e)),
+        }
+    }
+
+    /// Writes the account to a new file that only this user can read.
+    pub fn save(&self, path: &Path) -> Result<()> {
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        options
+            .open(path)
+            .and_then(|mut file| file.write_all(self.pair_code().as_bytes()))
+            .map_err(|e| Error::file(path, e))
+    }
 }
 
 impl FromStr for Account {
@@ -71,6 +98,18 @@ impl FromStr for Account {
             )),
         }
     }
+}
+
+/// Creates the data folder, closed to other users.
+pub fn create_private_dir(dir: &Path) -> Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(dir).map_err(|e| Error::file(dir, e))
 }
 
 pub(crate) fn validate_album(album: &str) -> Result<()> {

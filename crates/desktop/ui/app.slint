@@ -1,0 +1,616 @@
+import { AboutSlint, Button, LineEdit, ListView } from "std-widgets.slint";
+import { Icons, Theme } from "theme.slint";
+import { Bar, Dialog, IconButton, SideItem } from "widgets.slint";
+
+export struct TrackRow {
+    file: string,
+    title: string,
+    artist: string,
+    album: string,
+    duration: string,
+    liked: bool,
+}
+
+export struct PlaylistRow {
+    id: string,
+    name: string,
+    count: int,
+}
+
+export enum View { all, liked, playlist }
+export enum Page { none, welcome, pair, new-playlist, remove-track, about }
+
+component Row inherits Rectangle {
+    in property <TrackRow> track;
+    in property <bool> selected;
+    in property <bool> current;
+    in property <bool> in-playlist;
+    in property <[PlaylistRow]> playlists;
+    callback select();
+    callback play();
+    callback play-next();
+    callback like();
+    callback add-to(string);
+    callback take-out();
+    callback remove();
+
+    height: Theme.row;
+    background: selected ? Theme.raised : area.has-hover ? Theme.raised.with-alpha(45%) : transparent;
+    accessible-role: list-item;
+    accessible-label: track.artist + " — " + track.title;
+    accessible-item-selected: selected;
+    accessible-action-default => { root.play(); }
+
+    menu := ContextMenuArea {
+        Menu {
+            MenuItem { title: "Слушать"; activated => { root.play(); } }
+            MenuItem { title: "Слушать следующим"; activated => { root.play-next(); } }
+            MenuItem {
+                title: root.track.liked ? "Убрать из любимых" : "Добавить в любимые";
+                activated => { root.like(); }
+            }
+            Menu {
+                title: "Добавить в плейлист";
+                enabled: root.playlists.length > 0;
+                for playlist in root.playlists: MenuItem {
+                    title: playlist.name;
+                    activated => { root.add-to(playlist.id); }
+                }
+            }
+            if root.in-playlist: MenuItem {
+                title: "Убрать из плейлиста";
+                activated => { root.take-out(); }
+            }
+            MenuSeparator { }
+            MenuItem { title: "Удалить из библиотеки…"; activated => { root.remove(); } }
+        }
+        area := TouchArea {
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down) { root.select(); }
+            }
+            double-clicked => { root.play(); }
+        }
+        HorizontalLayout {
+            padding-left: 6px;
+            padding-right: 16px;
+            spacing: 12px;
+            Rectangle {
+                width: 30px;
+                // Quiet until hovered, so that the list stays calm.
+                heart := Path {
+                    width: 13px;
+                    height: 13px;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    commands: Icons.heart;
+                    fill: root.track.liked ? Theme.accent : Theme.dim;
+                    opacity: root.track.liked ? 1 : area.has-hover || heart-area.has-hover ? 0.6 : 0;
+                }
+                heart-area := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.like(); }
+                }
+            }
+            Text {
+                text: root.track.title;
+                color: root.current ? Theme.accent : Theme.text;
+                vertical-alignment: center;
+                overflow: elide;
+                width: (root.width - 160px) * 0.42;
+            }
+            Text {
+                text: root.track.artist;
+                color: root.current ? Theme.accent : Theme.dim;
+                vertical-alignment: center;
+                overflow: elide;
+                width: (root.width - 160px) * 0.28;
+            }
+            Text {
+                text: root.track.album;
+                color: Theme.dim;
+                vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+            Text {
+                text: root.track.duration;
+                color: Theme.dim;
+                vertical-alignment: center;
+                horizontal-alignment: right;
+                width: 46px;
+            }
+        }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: now.title == "" ? "Catbox Player" : now.artist + " — " + now.title;
+    preferred-width: 1080px;
+    preferred-height: 680px;
+    min-width: 720px;
+    min-height: 420px;
+    background: Theme.background;
+    default-font-size: 13px;
+
+    in property <[TrackRow]> tracks;
+    in property <[PlaylistRow]> playlists;
+    in-out property <View> view;
+    in-out property <string> playlist-id;
+    in-out property <Page> page;
+    in-out property <string> query;
+    in property <int> library-size;
+    in property <int> liked-count;
+    in property <string> summary;
+
+    in property <TrackRow> now;
+    in property <image> cover;
+    in property <bool> playing;
+    in property <float> progress;
+    in property <int> now-seconds;
+    in property <bool> shuffle;
+    // 0 off, 1 all, 2 one.
+    in property <int> repeat;
+    in-out property <float> volume: 1;
+
+    in property <string> status;
+    in property <bool> status-is-error;
+    in property <bool> busy;
+    in property <string> pair-code;
+    in property <image> pair-qr;
+
+    in-out property <int> selected: -1;
+    property <string> doomed-file;
+    property <string> doomed-title;
+
+    callback show(View, string);
+    callback search(string);
+    callback play(int);
+    callback play-next(string);
+    callback toggle();
+    callback next();
+    callback previous();
+    callback seek(float);
+    callback set-volume(float);
+    callback toggle-shuffle();
+    callback cycle-repeat();
+    callback like(string);
+    callback add-to-playlist(string, string);
+    callback take-out-of-playlist(int);
+    callback create-playlist(string);
+    callback remove-playlist(string);
+    callback remove-track(string);
+    callback add-files();
+    callback add-folder();
+    callback sync();
+    callback create-library(string);
+    callback join-library(string);
+    callback show-pairing();
+
+    pure function time(seconds: int) -> string {
+        return floor(seconds / 60) + ":" + (mod(seconds, 60) < 10 ? "0" : "") + mod(seconds, 60);
+    }
+    function move-selection(by: int) {
+        if (tracks.length > 0) {
+            selected = clamp(selected + by, 0, tracks.length - 1);
+            // Bring it into view.
+            if (selected * Theme.row < -list.content-y) {
+                list.content-y = -selected * Theme.row;
+            } else if ((selected + 1) * Theme.row > list.visible-height - list.content-y) {
+                list.content-y = list.visible-height - (selected + 1) * Theme.row;
+            }
+        }
+    }
+
+    forward-focus: keys;
+    changed page => {
+        if (page == Page.none) { keys.focus(); }
+    }
+    keys := FocusScope {
+        capture-key-pressed(event) => {
+            if (root.page == Page.none && event.modifiers.control && event.text == "f") {
+                search-box.focus();
+                return accept;
+            }
+            if (root.page == Page.none && event.text == Key.Escape) {
+                keys.focus();
+                return accept;
+            }
+            return reject;
+        }
+        key-pressed(event) => {
+            if (root.page != Page.none) { return reject; }
+            if (event.modifiers.control && event.text == Key.RightArrow) { root.next(); return accept; }
+            if (event.modifiers.control && event.text == Key.LeftArrow) { root.previous(); return accept; }
+            if (event.text == " ") { root.toggle(); return accept; }
+            if (event.text == Key.DownArrow) { root.move-selection(1); return accept; }
+            if (event.text == Key.UpArrow) { root.move-selection(-1); return accept; }
+            if (event.text == Key.PageDown) { root.move-selection(15); return accept; }
+            if (event.text == Key.PageUp) { root.move-selection(-15); return accept; }
+            if (event.text == Key.Return && root.selected >= 0) { root.play(root.selected); return accept; }
+            return reject;
+        }
+
+        VerticalLayout {
+            HorizontalLayout {
+                vertical-stretch: 1;
+
+                // Sidebar
+                Rectangle {
+                    width: 210px;
+                    background: Theme.panel;
+                    VerticalLayout {
+                        padding: 10px;
+                        spacing: 2px;
+                        SideItem {
+                            text: "Вся музыка";
+                            count: root.library-size;
+                            selected: root.view == View.all;
+                            clicked => { root.show(View.all, ""); }
+                        }
+                        SideItem {
+                            text: "Любимое";
+                            count: root.liked-count;
+                            selected: root.view == View.liked;
+                            clicked => { root.show(View.liked, ""); }
+                        }
+                        HorizontalLayout {
+                            height: 40px;
+                            padding-left: 10px;
+                            Text {
+                                text: "Плейлисты";
+                                color: Theme.dim;
+                                font-size: 11px;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                IconButton {
+                                    label: "Новый плейлист";
+                                    icon: "M11 5 H13 V11 H19 V13 H13 V19 H11 V13 H5 V11 H11 Z";
+                                    icon-size: 14px;
+                                    clicked => { root.page = Page.new-playlist; }
+                                }
+                            }
+                        }
+                        ListView {
+                            vertical-stretch: 1;
+                            for playlist in root.playlists: SideItem {
+                                text: playlist.name;
+                                count: playlist.count;
+                                removable: true;
+                                selected: root.view == View.playlist && root.playlist-id == playlist.id;
+                                clicked => { root.show(View.playlist, playlist.id); }
+                                remove => { root.remove-playlist(playlist.id); }
+                            }
+                        }
+                        SideItem {
+                            text: "Подключить устройство";
+                            clicked => { root.show-pairing(); }
+                        }
+                        SideItem {
+                            text: "О программе";
+                            clicked => { root.page = Page.about; }
+                        }
+                    }
+                }
+
+                // Tracks
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    HorizontalLayout {
+                        padding: 10px;
+                        spacing: 8px;
+                        search-box := LineEdit {
+                            placeholder-text: "Поиск (Ctrl+F)";
+                            text <=> root.query;
+                            horizontal-stretch: 1;
+                            edited(text) => { root.search(text); }
+                            accepted => { keys.focus(); }
+                        }
+                        Button { text: "Добавить файлы"; clicked => { root.add-files(); } }
+                        Button { text: "Папку"; clicked => { root.add-folder(); } }
+                        Button { text: "Синхронизировать"; enabled: !root.busy; clicked => { root.sync(); } }
+                    }
+                    Rectangle {
+                        vertical-stretch: 1;
+                        list := ListView {
+                            for track[i] in root.tracks: Row {
+                                track: track;
+                                selected: i == root.selected;
+                                current: track.file == root.now.file;
+                                in-playlist: root.view == View.playlist;
+                                playlists: root.playlists;
+                                select => { root.selected = i; keys.focus(); }
+                                play => { root.play(i); }
+                                play-next => { root.play-next(track.file); }
+                                like => { root.like(track.file); }
+                                add-to(id) => { root.add-to-playlist(id, track.file); }
+                                take-out => { root.take-out-of-playlist(i); }
+                                remove => {
+                                    root.doomed-file = track.file;
+                                    root.doomed-title = track.title;
+                                    root.page = Page.remove-track;
+                                }
+                            }
+                        }
+                        if root.tracks.length == 0: Text {
+                            text: root.query != "" ? "Ничего не нашлось"
+                                : root.view == View.all ? "Здесь пока пусто. Добавьте файлы или папку с музыкой."
+                                : root.view == View.liked ? "Отмечайте треки сердечком, и они появятся здесь."
+                                : "Добавьте сюда треки через меню правой кнопки.";
+                            color: Theme.dim;
+                        }
+                    }
+                    HorizontalLayout {
+                        height: 26px;
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        spacing: 16px;
+                        Text {
+                            text: root.status;
+                            color: root.status-is-error ? Theme.error : Theme.dim;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                        }
+                        Text {
+                            text: root.summary;
+                            color: Theme.dim;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+
+            // Player
+            Rectangle {
+                height: 78px;
+                background: Theme.panel;
+                Rectangle { y: 0; height: 1px; background: Theme.line; }
+                HorizontalLayout {
+                    padding: 10px;
+                    padding-left: 12px;
+                    padding-right: 16px;
+                    spacing: 14px;
+                    HorizontalLayout {
+                        width: 270px;
+                        spacing: 10px;
+                        Rectangle {
+                            width: 58px;
+                            border-radius: 6px;
+                            clip: true;
+                            background: Theme.raised;
+                            Image {
+                                width: 100%;
+                                height: 100%;
+                                source: root.cover;
+                                image-fit: ImageFit.cover;
+                            }
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 3px;
+                            Text { text: root.now.title; color: Theme.text; font-weight: 600; overflow: elide; }
+                            Text { text: root.now.artist; color: Theme.dim; font-size: 12px; overflow: elide; }
+                        }
+                        if root.now.file != "": VerticalLayout {
+                            alignment: center;
+                            IconButton {
+                                label: root.now.liked ? "Убрать из любимых" : "Добавить в любимые";
+                                icon: Icons.heart;
+                                icon-size: 15px;
+                                active: root.now.liked;
+                                clicked => { root.like(root.now.file); }
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        HorizontalLayout {
+                            alignment: center;
+                            spacing: 6px;
+                            IconButton {
+                                label: "Перемешать";
+                                icon: Icons.shuffle;
+                                icon-size: 16px;
+                                active: root.shuffle;
+                                clicked => { root.toggle-shuffle(); }
+                            }
+                            IconButton { label: "Предыдущий"; icon: Icons.previous; clicked => { root.previous(); } }
+                            IconButton {
+                                label: root.playing ? "Пауза" : "Слушать";
+                                icon: root.playing ? Icons.pause : Icons.play;
+                                icon-size: 22px;
+                                clicked => { root.toggle(); }
+                            }
+                            IconButton { label: "Следующий"; icon: Icons.next; clicked => { root.next(); } }
+                            IconButton {
+                                label: root.repeat == 0 ? "Повтор выключен" : root.repeat == 1 ? "Повтор всех" : "Повтор одного";
+                                icon: Icons.repeat;
+                                icon-size: 16px;
+                                active: root.repeat != 0;
+                                badge: root.repeat == 2 ? "1" : "";
+                                clicked => { root.cycle-repeat(); }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text {
+                                text: root.time(round(seek-bar.shown * root.now-seconds));
+                                color: Theme.dim;
+                                font-size: 11px;
+                                width: 40px;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                            }
+                            seek-bar := Bar {
+                                label: "Позиция";
+                                horizontal-stretch: 1;
+                                enabled: root.now.file != "";
+                                value: root.progress;
+                                changed(value) => { root.seek(value); }
+                            }
+                            Text {
+                                text: root.time(root.now-seconds);
+                                color: Theme.dim;
+                                font-size: 11px;
+                                width: 40px;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        width: 150px;
+                        spacing: 8px;
+                        alignment: end;
+                        VerticalLayout {
+                            alignment: center;
+                            Path {
+                                width: 18px;
+                                height: 18px;
+                                viewbox-width: 24;
+                                viewbox-height: 24;
+                                commands: Icons.volume;
+                                fill: Theme.dim;
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Bar {
+                                label: "Громкость";
+                                width: 100px;
+                                live: true;
+                                value: root.volume;
+                                changed(value) => { root.set-volume(value); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if root.page == Page.welcome: Dialog {
+            title: "Ваша музыка на catbox.moe";
+            closable: false;
+            has-field: true;
+            property <bool> joining;
+            Text {
+                text: joining
+                    ? "Откройте «Подключить устройство» там, где библиотека уже есть, и вставьте сюда код."
+                    : "Чтобы создать библиотеку, введите userhash. Он есть на catbox.moe на странице Manage Account.";
+                color: Theme.dim;
+                wrap: word-wrap;
+            }
+            secret := LineEdit {
+                input-type: InputType.password;
+                init => { self.focus(); }
+                placeholder-text: joining ? "Код подключения" : "userhash";
+                accepted => { go.clicked(); }
+            }
+            if root.status-is-error: Text { text: root.status; color: Theme.error; wrap: word-wrap; }
+            HorizontalLayout {
+                spacing: 8px;
+                Button {
+                    text: joining ? "Создать новую" : "Уже есть библиотека";
+                    clicked => { joining = !joining; secret.text = ""; secret.focus(); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                go := Button {
+                    text: joining ? "Подключить" : "Создать";
+                    primary: true;
+                    enabled: secret.text != "" && !root.busy;
+                    clicked => {
+                        if (secret.text != "" && !root.busy) {
+                            if (joining) { root.join-library(secret.text); } else { root.create-library(secret.text); }
+                        }
+                    }
+                }
+            }
+        }
+
+        if root.page == Page.pair: Dialog {
+            title: "Подключить устройство";
+            close => { root.page = Page.none; }
+            Text {
+                text: "Отсканируйте код или вставьте его в приложение на другом устройстве. Это всё равно что пароль: с ним можно удалить ваши файлы.";
+                color: Theme.dim;
+                wrap: word-wrap;
+            }
+            Image {
+                source: root.pair-qr;
+                height: 240px;
+                image-fit: contain;
+                image-rendering: pixelated;
+            }
+            code := TextInput {
+                text: root.pair-code;
+                read-only: true;
+                single-line: true;
+                width: 0px;
+                height: 0px;
+            }
+            Button {
+                text: "Скопировать код";
+                clicked => { code.select-all(); code.copy(); }
+            }
+        }
+
+        if root.page == Page.new-playlist: Dialog {
+            title: "Новый плейлист";
+            has-field: true;
+            close => { root.page = Page.none; }
+            name := LineEdit {
+                placeholder-text: "Название";
+                init => { self.focus(); }
+                accepted => { create.clicked(); }
+            }
+            create := Button {
+                text: "Создать";
+                primary: true;
+                enabled: name.text != "";
+                clicked => {
+                    if (name.text != "") {
+                        root.create-playlist(name.text);
+                        root.page = Page.none;
+                    }
+                }
+            }
+        }
+
+        if root.page == Page.remove-track: Dialog {
+            title: "Удалить из библиотеки?";
+            close => { root.page = Page.none; }
+            Text {
+                text: "«" + root.doomed-title + "» исчезнет на всех ваших устройствах. Сам файл останется на catbox.";
+                color: Theme.dim;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                Button { text: "Отмена"; clicked => { root.page = Page.none; } }
+                Button {
+                    text: "Удалить";
+                    primary: true;
+                    clicked => { root.remove-track(root.doomed-file); root.page = Page.none; }
+                }
+            }
+        }
+
+        if root.page == Page.about: Dialog {
+            title: "Catbox Player";
+            close => { root.page = Page.none; }
+            Text {
+                text: "Плеер для музыки, которая хранится на catbox.moe. Не связан с catbox.moe.";
+                color: Theme.dim;
+                wrap: word-wrap;
+            }
+            AboutSlint { }
+        }
+    }
+}
