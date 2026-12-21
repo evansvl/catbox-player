@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/cli", "crates/fake-catbox"]
+members = ["crates/audio", "crates/core", "crates/cli", "crates/fake-catbox"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,3 +11,13 @@ publish = false
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+
+# Audio decoding and resampling must keep up with playback in debug builds too.
+[profile.dev.package."*"]
+opt-level = 2
+[profile.dev.package.catbox-audio]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+strip = true

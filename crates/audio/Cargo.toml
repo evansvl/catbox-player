@@ -1,0 +1,19 @@
+[package]
+name = "catbox-audio"
+description = "Gapless audio playback for the desktop player"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+cpal = "0.18"
+rtrb = "0.4"
+rubato = "5"
+symphonia = { version = "0.6", features = ["aac", "aiff", "isomp4", "mp3"] }
+symphonia-adapter-libopus = "0.3"
+thiserror = "2"
+
+[lints]
+workspace = true

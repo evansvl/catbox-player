@@ -2,8 +2,9 @@
 //! is complete and verified; interrupted downloads resume.
 
 use std::fs::{self, OpenOptions};
-use std::io;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use reqwest::StatusCode;
 
@@ -29,10 +30,21 @@ impl Cache {
 
     /// Returns the cached track, downloading it first if needed.
     pub fn fetch(&self, catbox: &Catbox, track: &Track) -> Result<PathBuf> {
+        self.fetch_with(catbox, track, &mut |_| {})
+    }
+
+    /// Like [`fetch`](Self::fetch), reporting how many bytes of the file are
+    /// in place. The number drops to zero if the download has to start over.
+    pub(crate) fn fetch_with(
+        &self,
+        catbox: &Catbox,
+        track: &Track,
+        progress: &mut dyn FnMut(u64),
+    ) -> Result<PathBuf> {
         if let Some(path) = self.get(&track.file) {
             return Ok(path);
         }
-        let part = self.download(catbox, &track.file)?;
+        let part = self.download(catbox, &track.file, progress)?;
         let (sha256, _) = hash_file(&part)?;
         if sha256 != track.sha256 {
             remove_if_exists(&part)?;
@@ -46,7 +58,7 @@ impl Cache {
         if let Some(path) = self.get(file) {
             return Ok(path);
         }
-        let part = self.download(catbox, file)?;
+        let part = self.download(catbox, file, &mut |_| {})?;
         self.finish(&part, file)
     }
 
@@ -55,30 +67,83 @@ impl Cache {
         remove_if_exists(&self.part_path(file))
     }
 
-    fn download(&self, catbox: &Catbox, file: &FileName) -> Result<PathBuf> {
+    /// Marks a track as recently used, so that [`trim`](Self::trim) spares it.
+    pub fn touch(&self, file: &FileName) {
+        // Failing to update the time only makes eviction less precise.
+        if let Ok(file) = OpenOptions::new().append(true).open(self.path(file)) {
+            let _ = file.set_modified(SystemTime::now());
+        }
+    }
+
+    /// Deletes least recently used tracks until the rest fit in `max_bytes`.
+    pub fn trim(&self, max_bytes: u64, keep: &[FileName]) -> Result<()> {
+        let mut files = Vec::new();
+        for entry in fs::read_dir(&self.dir).map_err(|e| Error::file(&self.dir, e))? {
+            let entry = entry.map_err(|e| Error::file(&self.dir, e))?;
+            // Skips partial downloads, whose names do not parse.
+            let Some(name) = entry
+                .file_name()
+                .to_str()
+                .and_then(|n| n.parse::<FileName>().ok())
+            else {
+                continue;
+            };
+            let Ok(meta) = entry.metadata() else { continue };
+            files.push((meta.modified().ok(), meta.len(), name));
+        }
+        let mut total: u64 = files.iter().map(|(_, size, _)| size).sum();
+        files.sort();
+        for (_, size, name) in files {
+            if total <= max_bytes {
+                break;
+            }
+            if !keep.contains(&name) {
+                self.remove(&name)?;
+                total -= size;
+            }
+        }
+        Ok(())
+    }
+
+    fn download(
+        &self,
+        catbox: &Catbox,
+        file: &FileName,
+        progress: &mut dyn FnMut(u64),
+    ) -> Result<PathBuf> {
         let part = self.part_path(file);
         let have = fs::metadata(&part).map_or(0, |m| m.len());
         let mut response = match catbox.open_file(file, have) {
             // The partial file is already complete, or not a prefix of the
             // real one. Start over rather than guess.
-            Err(Error::Rejected { status: 416, .. }) => {
-                remove_if_exists(&part)?;
-                catbox.open_file(file, 0)?
-            }
+            Err(Error::Rejected { status: 416, .. }) => catbox.open_file(file, 0)?,
             other => other?,
         };
         let resumed = response.status() == StatusCode::PARTIAL_CONTENT;
-        let expected = response.content_length();
+        let mut total = if resumed { have } else { 0 };
+        let expected = response.content_length().map(|n| n + total);
+        progress(total);
+        // Starting over truncates instead of recreating: a reader may already
+        // hold the file open.
         let mut out = OpenOptions::new()
             .create(true)
-            .write(true)
-            .append(resumed)
-            .truncate(!resumed)
+            .append(true)
             .open(&part)
             .map_err(|e| Error::file(&part, e))?;
-        let written = io::copy(&mut response, &mut out).map_err(|e| Error::file(&part, e))?;
+        out.set_len(total).map_err(|e| Error::file(&part, e))?;
+        let mut buffer = vec![0u8; 64 * 1024];
+        loop {
+            let n = response.read(&mut buffer).map_err(Error::Interrupted)?;
+            if n == 0 {
+                break;
+            }
+            out.write_all(&buffer[..n])
+                .map_err(|e| Error::file(&part, e))?;
+            total += n as u64;
+            progress(total);
+        }
         out.sync_all().map_err(|e| Error::file(&part, e))?;
-        if expected.is_some_and(|n| n != written) {
+        if expected.is_some_and(|n| n != total) {
             return Err(Error::Interrupted(io::ErrorKind::UnexpectedEof.into()));
         }
         Ok(part)
@@ -94,7 +159,7 @@ impl Cache {
         self.dir.join(file.as_str())
     }
 
-    fn part_path(&self, file: &FileName) -> PathBuf {
+    pub(crate) fn part_path(&self, file: &FileName) -> PathBuf {
         self.dir.join(format!("{file}.part"))
     }
 }

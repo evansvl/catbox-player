@@ -358,3 +358,92 @@ fn imports_files_uploaded_earlier() {
     assert_eq!((track.file, track.duration_ms), (file, 1000));
     assert_eq!(server.calls("fileupload"), 0);
 }
+
+mod streaming {
+    use std::io::{Read, Seek, SeekFrom};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+
+    use catbox_core::Downloader;
+
+    use super::*;
+
+    fn downloader(a: &Device) -> Downloader {
+        let cache = Cache::open(a.dir.path().join("tracks")).unwrap();
+        Downloader::new(a.catbox.clone(), Arc::new(cache))
+    }
+
+    #[test]
+    fn reads_while_downloading_then_from_the_cache() {
+        let server = FakeCatbox::start(HASH);
+        let mut a = Device::new(&server);
+        let track = a.upload(1);
+        let downloader = downloader(&a);
+
+        let mut first = downloader.open(&track, Arc::default()).unwrap();
+        let mut second = downloader.open(&track, Arc::default()).unwrap();
+        let mut data = Vec::new();
+        second.seek(SeekFrom::End(-10)).unwrap();
+        second.read_to_end(&mut data).unwrap();
+        assert_eq!(data, wav(1)[wav(1).len() - 10..]);
+        data.clear();
+        first.read_to_end(&mut data).unwrap();
+        assert_eq!(data, wav(1));
+
+        // Finishing (checksum, rename) comes after the last byte.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while downloader.cache().get(&track.file).is_none() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        server.state().files.clear();
+        data.clear();
+        let mut cached = downloader.open(&track, Arc::default()).unwrap();
+        cached.read_to_end(&mut data).unwrap();
+        assert_eq!(data, wav(1));
+    }
+
+    #[test]
+    fn failure_and_cancellation_end_the_wait() {
+        let server = FakeCatbox::start(HASH);
+        let mut a = Device::new(&server);
+        let track = a.upload(1);
+        let downloader = downloader(&a);
+        {
+            // Holding the server's lock stalls the download.
+            let mut state = server.state();
+            let cancel = Arc::new(AtomicBool::new(false));
+            let mut reader = downloader.open(&track, cancel.clone()).unwrap();
+            let waiting = std::thread::spawn(move || reader.read(&mut [0; 10]));
+            cancel.store(true, Ordering::Relaxed);
+            assert!(waiting.join().unwrap().is_err());
+            state.files.clear();
+        }
+        let mut reader = downloader.open(&track, Arc::default()).unwrap();
+        let error = reader.read(&mut [0; 10]).unwrap_err();
+        assert!(error.to_string().contains("not found"), "{error}");
+    }
+
+    #[test]
+    fn trimming_drops_the_least_recently_used() {
+        let server = FakeCatbox::start(HASH);
+        let mut a = Device::new(&server);
+        let tracks: Vec<_> = (1..5).map(|seed| a.upload(seed)).collect();
+        let cache = Cache::open(a.dir.path().join("tracks")).unwrap();
+        for (age, track) in tracks.iter().enumerate() {
+            let path = cache.fetch(&a.catbox, track).unwrap();
+            let time = std::time::SystemTime::now() - Duration::from_secs(100 - age as u64);
+            let file = fs::OpenOptions::new().append(true).open(path).unwrap();
+            file.set_modified(time).unwrap();
+        }
+        cache.touch(&tracks[1].file);
+        let size = tracks[0].size;
+        cache.trim(size * 2, &[tracks[0].file.clone()]).unwrap();
+        let left: Vec<bool> = tracks
+            .iter()
+            .map(|t| cache.get(&t.file).is_some())
+            .collect();
+        assert_eq!(left, [true, true, false, false]);
+    }
+}

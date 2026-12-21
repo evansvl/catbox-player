@@ -7,6 +7,7 @@ pub mod account;
 pub mod cache;
 pub mod catbox;
 mod crypto;
+pub mod download;
 mod error;
 pub mod library;
 pub mod media;
@@ -16,6 +17,7 @@ pub mod sync;
 
 pub use account::{Account, Userhash};
 pub use catbox::{Catbox, Endpoints};
+pub use download::{Downloader, TrackReader};
 pub use error::{Error, Result};
 pub use library::{AddOutcome, Library};
 pub use model::{FileName, Playlist, Track};
