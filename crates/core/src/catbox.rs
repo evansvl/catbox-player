@@ -26,9 +26,6 @@ pub struct Endpoints {
     pub site: String,
     /// Serves the files themselves.
     pub files: String,
-    /// Takes files that are only kept for some days, and where they are then.
-    pub litterbox: String,
-    pub litter: String,
 }
 
 impl Default for Endpoints {
@@ -36,8 +33,6 @@ impl Default for Endpoints {
         Self {
             site: "https://catbox.moe".into(),
             files: "https://files.catbox.moe".into(),
-            litterbox: "https://litterbox.catbox.moe".into(),
-            litter: "https://litter.catbox.moe".into(),
         }
     }
 }
@@ -48,8 +43,6 @@ impl Endpoints {
         Self {
             site: url.into(),
             files: url.into(),
-            litterbox: url.into(),
-            litter: url.into(),
         }
     }
 }

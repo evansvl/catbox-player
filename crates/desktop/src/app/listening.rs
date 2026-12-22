@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
-use catbox_core::litterbox;
+use catbox_core::Catbox;
 use catbox_core::plays::{self, Period, Plays};
 use sha2::{Digest, Sha256};
 
@@ -21,6 +21,8 @@ const LONG_ENOUGH: Duration = Duration::from_secs(4 * 60);
 const LIST_LENGTH: usize = 100;
 /// How long a track plays before its cover is uploaded for Discord.
 const SHARE_AFTER: Duration = Duration::from_secs(5);
+/// When it is tried again if that fails.
+const SHARE_AGAIN: Duration = Duration::from_secs(10 * 60);
 const MONTH: i64 = 30 * 24 * 60 * 60;
 
 /// How much of the current track was heard.
@@ -210,9 +212,7 @@ impl App {
         let key = Sha256::digest(picture.as_raw());
         let key: String = key.iter().map(|b| format!("{b:02x}")).collect();
         let shared = self.shared_covers.borrow();
-        if let Some((address, until)) = shared.get(&key)
-            && *until > plays::now()
-        {
+        if let Some(address) = shared.get(&key) {
             return Some(address.clone());
         }
         // Not for tracks that are skipped.
@@ -231,6 +231,9 @@ impl App {
             .borrow()
             .as_ref()
             .is_some_and(|p| Arc::ptr_eq(p, &picture));
+        let Some(account) = self.account.borrow().clone() else {
+            return;
+        };
         if !wanted || !current || !self.sharing.borrow_mut().insert(key.clone()) {
             return;
         }
@@ -240,19 +243,32 @@ impl App {
             let mut jpeg = std::io::Cursor::new(Vec::new());
             let address = picture
                 .write_to(&mut jpeg, image::ImageFormat::Jpeg)
-                .ok()
-                .and_then(|()| litterbox::upload(&endpoints, jpeg.into_inner(), "cover.jpg").ok());
+                .map_err(anyhow::Error::from)
+                .and_then(|()| {
+                    // In the account, so that it can be deleted there.
+                    let catbox = Catbox::new(account.userhash, endpoints)?;
+                    let file = catbox.upload_bytes(jpeg.into_inner(), "cover.jpg")?;
+                    Ok(catbox.file_url(&file))
+                });
             post(move |app| {
                 app.sharing.borrow_mut().remove(&key);
-                // Without a cover the status is still worth showing.
-                let Some(address) = address else { return };
-                let now = plays::now();
+                let address = match address {
+                    Ok(address) => address,
+                    // Without a cover the status is still worth showing.
+                    Err(error) => {
+                        let problem = format!("The cover could not be uploaded: {error}");
+                        app.windows.settings.set_discord_problem(problem.into());
+                        app.share_soon
+                            .start(slint::TimerMode::SingleShot, SHARE_AGAIN, || {
+                                post(|app| app.show_in_discord());
+                            });
+                        return;
+                    }
+                };
+                app.windows.settings.set_discord_problem(Default::default());
                 let mut shared = app.shared_covers.borrow_mut();
-                shared.retain(|_, (_, until)| *until > now);
-                // Not to the last minute, as a track goes on for a while.
-                let until = now + litterbox::KEPT.as_secs() as i64 - 60 * 60;
-                shared.insert(key, (address, until));
-                app.remember("shared_covers", &*shared);
+                shared.insert(key, address);
+                app.remember("discord_covers", &*shared);
                 drop(shared);
                 app.show_in_discord();
             });

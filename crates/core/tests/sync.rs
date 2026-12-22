@@ -6,7 +6,6 @@ use catbox_core::cache::Cache;
 use catbox_core::media::{NewTags, write_tags};
 use catbox_core::{
     Account, AddOutcome, Catbox, Downloader, Endpoints, Error, FileName, Library, Track, Userhash,
-    litterbox,
 };
 use fake_catbox::{Failure, FakeCatbox, wav};
 use tempfile::TempDir;
@@ -21,19 +20,6 @@ struct Device {
 
 fn client(server: &FakeCatbox, hash: &str) -> Catbox {
     Catbox::new(hash.parse().unwrap(), Endpoints::at(&server.url)).unwrap()
-}
-
-#[test]
-fn a_picture_is_shared_for_some_days() {
-    let server = FakeCatbox::start("0");
-    let mut endpoints = Endpoints::at(&server.url);
-    let address = litterbox::upload(&endpoints, vec![1, 2, 3], "cover.jpg").unwrap();
-    let name = address.rsplit_once('/').unwrap().1;
-    assert_eq!(server.state().files[name], [1, 2, 3]);
-    assert_eq!(server.state().calls, [("litter".into(), "72h".into())]);
-    // An address elsewhere is not passed on.
-    endpoints.litter = "https://litter.catbox.moe".into();
-    assert!(litterbox::upload(&endpoints, vec![1], "cover.jpg").is_err());
 }
 
 impl Device {

@@ -142,8 +142,8 @@ pub struct App {
     listening: RefCell<Listening>,
     discord: RefCell<Option<Discord>>,
     shown_in_discord: RefCell<Option<Playing>>,
-    /// Covers uploaded for Discord: where they are, and until when.
-    shared_covers: RefCell<HashMap<String, (String, i64)>>,
+    /// Covers uploaded for Discord, and where they are.
+    shared_covers: RefCell<HashMap<String, String>>,
     /// Those being uploaded.
     sharing: RefCell<HashSet<String>>,
     share_soon: Timer,
@@ -1922,7 +1922,7 @@ impl App {
         // The fake server of the tests is not worth an update.
         let real = self.endpoints.site == Endpoints::default().site;
         self.windows.settings.set_updates(updates && real);
-        if let Ok(Some(covers)) = library.setting("shared_covers") {
+        if let Ok(Some(covers)) = library.setting("discord_covers") {
             *self.shared_covers.borrow_mut() = covers;
         }
         let button = library.setting("discord_button").ok().flatten();

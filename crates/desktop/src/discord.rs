@@ -227,7 +227,7 @@ mod tests {
             title: "Song".into(),
             artist: "Artist".into(),
             album: "Album".into(),
-            cover: Some("https://litter.catbox.moe/abc.jpg".into()),
+            cover: Some("https://files.catbox.moe/abc123.jpg".into()),
             button: Some("https://example.com"),
             start: 1_000,
             end: 61_000,
@@ -254,7 +254,7 @@ mod tests {
         assert_eq!(activity["state"], "Artist · Album");
         assert_eq!(
             activity["assets"]["large_image"],
-            "https://litter.catbox.moe/abc.jpg"
+            "https://files.catbox.moe/abc123.jpg"
         );
         assert_eq!(activity["buttons"][0]["url"], "https://example.com");
         assert_eq!(

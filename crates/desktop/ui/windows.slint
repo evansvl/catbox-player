@@ -167,6 +167,8 @@ export component SettingsWindow inherits ToolWindow {
     callback toggle-autostart();
     callback toggle-discord();
     in property <bool> discord-button;
+    // Why there is no cover.
+    in property <string> discord-problem;
     callback toggle-discord-button();
     callback toggle-updates();
     // What came of the last check, and the new version if there is one.
@@ -195,10 +197,16 @@ export component SettingsWindow inherits ToolWindow {
     }
     Setting {
         text: "Show the current track in Discord";
-        note: root.has-discord ? "Your friends see the title, artist, album and cover. Covers are put on litterbox.catbox.moe for 3 days." : "Not available in this build.";
+        note: root.has-discord ? "Your friends see the title, artist, album and cover. Covers are uploaded to your catbox account for that." : "Not available in this build.";
         enabled: root.has-discord;
         on: root.discord;
         toggled => { root.toggle-discord(); }
+    }
+    if root.discord && root.discord-problem != "": Text {
+        text: root.discord-problem;
+        color: Theme.error;
+        font-size: 11px;
+        wrap: word-wrap;
     }
     if root.has-discord && root.discord: Setting {
         text: "Show a download button in Discord";
