@@ -115,3 +115,7 @@ The tests never contact the real catbox. To try the apps without it, start the f
 ```bash
 cargo run -p fake-catbox --example serve
 ```
+
+## License
+
+[GNU General Public License, version 3](LICENSE).
