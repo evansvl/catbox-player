@@ -184,7 +184,7 @@ impl App {
                 self.ui.set_update(version.as_str().into());
                 self.windows.settings.set_update(version.as_str().into());
                 if !by_hand {
-                    let notice = format!("Version {version} is out, see the menu");
+                    let notice = format!("Version {version} is out");
                     self.ui.set_notice(notice.into());
                 }
                 format!("Version {version} is out")
@@ -208,6 +208,10 @@ impl App {
             update::open_page();
             return;
         }
+        if self.ui.get_updating() {
+            return;
+        }
+        self.ui.set_updating(true);
         self.show_status("Downloading the update…", false);
         let dir = std::env::temp_dir();
         std::thread::spawn(move || {
@@ -216,7 +220,10 @@ impl App {
                 .and_then(|installer| update::install(&installer));
             post(move |app| match installed {
                 Ok(()) => app.quit(),
-                Err(error) => app.show_status(&format!("Cannot update: {error}"), true),
+                Err(error) => {
+                    app.ui.set_updating(false);
+                    app.show_status(&format!("Cannot update: {error}"), true);
+                }
             });
         });
     }

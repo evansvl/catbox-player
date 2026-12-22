@@ -264,6 +264,8 @@ export component AppWindow inherits Window {
     // Files are held over the window.
     in property <bool> dropping;
     in property <string> update;
+    // It is being downloaded.
+    in property <bool> updating;
 
     in property <image> wallpaper;
 
@@ -638,6 +640,18 @@ export component AppWindow inherits Window {
                     min-width: 24px;
                     horizontal-stretch: 1;
                     TouchArea { double-clicked => { root.window-button(1); } }
+                }
+                // A narrow window has it in the menu only.
+                if root.update != "" && root.width >= 620px: VerticalLayout {
+                    alignment: center;
+                    padding-right: 6px;
+                    Button {
+                        height: 28px;
+                        text: root.updating ? "Updating…" : "Update";
+                        primary: true;
+                        enabled: !root.updating;
+                        clicked => { root.install-update(); }
+                    }
                 }
                 VerticalLayout {
                     alignment: center;
