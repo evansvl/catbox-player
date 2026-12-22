@@ -106,7 +106,7 @@ fn factor(gain: f32, peak: f32) -> f32 {
 type Album<'a> = (Option<&'a str>, &'a str);
 
 fn album_of(track: &Track) -> Option<Album<'_>> {
-    Some((track.artist.as_deref(), track.album.as_deref()?))
+    Some((track.main_artist(), track.album.as_deref()?))
 }
 
 /// Gain and peak of each album, from the tags or from its measured tracks.

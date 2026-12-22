@@ -90,6 +90,8 @@ struct Info {
     artists: Option<Vec<String>>,
     creators: Option<Vec<String>>,
     album: Option<String>,
+    genre: Option<String>,
+    genres: Option<Vec<String>>,
     uploader: Option<String>,
     channel: Option<String>,
     duration: Option<f64>,
@@ -233,8 +235,7 @@ pub fn fetch(
 ) -> Result<Vec<Fetched>> {
     ensure!(is_link(&item.url), "this is not a link");
     let folder = dir.to_str().context("the data folder has a strange name")?;
-    let fields =
-        "title,track,artist,artists,creators,album,uploader,channel,extractor_key,filepath";
+    let fields = "title,track,artist,artists,creators,album,genre,genres,uploader,channel,extractor_key,filepath";
     let index = item.index.map_or(":".to_owned(), |i| i.to_string());
     let output = run(
         program,
@@ -461,6 +462,10 @@ fn tags(info: &Info) -> NewTags {
         title,
         artist,
         album: text(&info.album),
+        genre: match &info.genres {
+            Some(genres) => genres.join("; "),
+            None => text(&info.genre),
+        },
         cover: None,
     }
 }

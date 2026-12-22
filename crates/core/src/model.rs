@@ -4,6 +4,7 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::names::{self, Field};
 use crate::{Error, Result};
 
 /// A file name as catbox assigns it, for example `eh871k.mp3`.
@@ -82,6 +83,10 @@ pub struct Track {
     pub artist: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub album: Option<String>,
+    /// One or several, as the tags have them. An empty one says that the file
+    /// was looked at and has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub genre: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub track_number: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -102,17 +107,50 @@ pub struct Track {
 }
 
 impl Track {
-    /// Whether title, artist and album together contain every word.
+    /// Everyone who takes part; the main artist comes first.
+    pub fn artists(&self) -> Vec<&str> {
+        names::artists(self.artist.as_deref(), &self.title)
+    }
+
+    /// The one an album belongs to, whoever is a guest on a track of it.
+    pub fn main_artist(&self) -> Option<&str> {
+        let artist = self.artist.as_deref()?;
+        Some(
+            names::artists(Some(artist), "")
+                .first()
+                .copied()
+                .unwrap_or(artist),
+        )
+    }
+
+    pub fn genres(&self) -> Vec<&str> {
+        names::genres(self.genre.as_deref().unwrap_or_default())
+    }
+
+    /// Whether title, artist, album and genre together contain every word. A
+    /// word can be bound to one of them, as in `genre:rock`.
     pub fn matches(&self, query: &str) -> bool {
-        if query.trim().is_empty() {
+        let words = names::words(query);
+        if words.is_empty() {
             return true;
         }
-        let artist = self.artist.as_deref().unwrap_or_default();
-        let album = self.album.as_deref().unwrap_or_default();
-        let text = format!("{}\n{artist}\n{album}", self.title).to_lowercase();
-        query
-            .split_whitespace()
-            .all(|word| text.contains(&word.to_lowercase()))
+        let lower = |text: &Option<String>| text.as_deref().unwrap_or_default().to_lowercase();
+        let title = self.title.to_lowercase();
+        let (artist, album) = (lower(&self.artist), lower(&self.album));
+        let genre = lower(&self.genre);
+        words.iter().all(|word| {
+            let has = |text: &String| text.contains(&word.text);
+            match word.field {
+                // Guests are often in the title only.
+                Some(Field::Artist) => {
+                    has(&artist) || self.artists().iter().any(|a| has(&a.to_lowercase()))
+                }
+                Some(Field::Title) => has(&title),
+                Some(Field::Album) => has(&album),
+                Some(Field::Genre) => has(&genre),
+                None => [&title, &artist, &album, &genre].into_iter().any(has),
+            }
+        })
     }
 }
 

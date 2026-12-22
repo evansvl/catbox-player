@@ -219,15 +219,9 @@ impl Catbox {
         })
     }
 
-    /// Reads up to this many bytes and leaves the rest of the file alone.
-    pub(crate) fn read_start(&self, file: &FileName, size: u64) -> Result<Vec<u8>> {
-        let response = self.get(&self.file_url(file), None, file.as_str())?;
-        let mut out = Vec::new();
-        response
-            .take(size)
-            .read_to_end(&mut out)
-            .map_err(Error::Interrupted)?;
-        Ok(out)
+    /// Opens a file to read as much of its start as is needed.
+    pub(crate) fn open(&self, file: &FileName) -> Result<impl Read + use<>> {
+        self.get(&self.file_url(file), None, file.as_str())
     }
 
     /// Opens a file for reading from `offset`. The caller must check the status:

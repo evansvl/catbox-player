@@ -10,7 +10,7 @@ use std::thread;
 use std::time::Duration;
 
 use crate::cache::Cache;
-use crate::media::{Embedded, read_embedded};
+use crate::media::{Embedded, read_embedded, tags_end};
 use crate::{Catbox, Error, FileName, Track};
 
 const ATTEMPTS: u32 = 4;
@@ -97,7 +97,7 @@ impl Downloader {
         })
     }
 
-    /// Cover and lyrics of a track. If it is not on disk, only its start is
+    /// Cover, lyrics and genre of a track. If it is not on disk, only its start is
     /// fetched, which nearly always has them.
     pub fn peek(&self, track: &Track) -> crate::Result<Embedded> {
         const START: u64 = 3 * 1024 * 1024;
@@ -105,8 +105,25 @@ impl Downloader {
             let file = File::open(&path).map_err(|e| Error::file(&path, e))?;
             return Ok(read_embedded(file).unwrap_or_default());
         }
-        let start = self.inner.catbox.read_start(&track.file, START)?;
-        Ok(read_embedded(io::Cursor::new(start)).unwrap_or_default())
+        let mut source = self.inner.catbox.open(&track.file)?;
+        let mut start = Vec::new();
+        // Most of the time, much less than that is enough.
+        let mut wanted = 4096;
+        loop {
+            let missing = wanted - start.len() as u64;
+            let got = (&mut source).take(missing).read_to_end(&mut start);
+            let over = (got.map_err(Error::Interrupted)? as u64) < missing;
+            let end = tags_end(&start).unwrap_or(START).min(START);
+            if end > wanted && !over {
+                wanted = end;
+                continue;
+            }
+            let found = read_embedded(io::Cursor::new(&start));
+            if found.is_some() || over || wanted >= START {
+                return Ok(found.unwrap_or_default());
+            }
+            wanted = START;
+        }
     }
 
     fn start(&self, track: &Track) -> Arc<Progress> {

@@ -7,12 +7,13 @@ use slint::Model;
 
 /// Tabs that are always there, by what they are called in the settings.
 /// Playlists go by their ids, which are longer.
-const FIXED: [(&str, &str, View); 6] = [
+const FIXED: [(&str, &str, View); 7] = [
     ("all", "All music", View::All),
     ("liked", "Liked", View::Liked),
     ("queue", "Queue", View::Queue),
     ("albums", "Albums", View::Albums),
     ("artists", "Artists", View::Artists),
+    ("genres", "Genres", View::Genres),
     ("smart", "For you", View::Recent),
 ];
 

@@ -299,7 +299,8 @@ impl Playback {
 /// Whether `b` comes right after `a` on an album.
 fn is_continued(a: &Track, b: &Track) -> bool {
     a.album.is_some()
-        && (&a.album, &a.artist, a.disc_number) == (&b.album, &b.artist, b.disc_number)
+        && (&a.album, a.disc_number) == (&b.album, b.disc_number)
+        && a.main_artist() == b.main_artist()
         && a.track_number
             .is_some_and(|n| b.track_number == Some(n + 1))
 }

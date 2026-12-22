@@ -115,6 +115,11 @@ export component LooksWindow inherits ToolWindow {
     callback choose <=> panel.choose;
     callback import <=> panel.import;
     callback try-mini <=> panel.try-mini;
+    callback remove <=> panel.remove;
+    callback undo-remove <=> panel.undo-remove;
+    callback show-hidden <=> panel.show-hidden;
+    in property <string> removed <=> panel.removed;
+    in property <bool> has-hidden <=> panel.has-hidden;
     callback save <=> panel.save;
     forward-focus: panel;
     panel := LooksPanel { vertical-stretch: 1; }

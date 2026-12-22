@@ -1,9 +1,11 @@
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use catbox_core::cache::Cache;
+use catbox_core::media::{NewTags, write_tags};
 use catbox_core::{
-    Account, AddOutcome, Catbox, Endpoints, Error, FileName, Library, Track, Userhash,
+    Account, AddOutcome, Catbox, Downloader, Endpoints, Error, FileName, Library, Track, Userhash,
 };
 use fake_catbox::{Failure, FakeCatbox, wav};
 use tempfile::TempDir;
@@ -566,4 +568,36 @@ fn an_upload_tells_how_far_it_is() {
     let told: Vec<f32> = told.iter().collect();
     assert!(told.is_sorted());
     assert_eq!(told.last(), Some(&1.0));
+}
+
+#[test]
+fn genre_and_cover_come_with_the_start_of_a_file() {
+    let server = FakeCatbox::start(HASH);
+    let mut device = Device::new(&server);
+    // One silent frame, many times over, is an mp3.
+    let mut frame = vec![0u8; 417];
+    frame[..4].copy_from_slice(&[0xFF, 0xFB, 0x90, 0x00]);
+    let path = device.dir.path().join("song.mp3");
+    fs::write(&path, frame.repeat(3000)).unwrap();
+    let tags = NewTags {
+        title: "Song (feat. C)".into(),
+        artist: "A & B".into(),
+        genre: "Rock; Indie".into(),
+        cover: Some(vec![7; 100_000]),
+        ..NewTags::default()
+    };
+    write_tags(&path, &tags).unwrap();
+    let track = match device.library.upload(&path, &device.catbox).unwrap() {
+        AddOutcome::Added(track) => track,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(track.artists(), ["A", "B", "C"]);
+    assert_eq!(track.genres(), ["Rock", "Indie"]);
+    assert!(track.matches("genre:indie artist:c song") && !track.matches("genre:pop"));
+
+    let cache = Arc::new(Cache::open(device.dir.path().join("cache")).unwrap());
+    let downloader = Downloader::new(device.catbox.clone(), cache);
+    let embedded = downloader.peek(&track).unwrap();
+    assert_eq!(embedded.genre, track.genre);
+    assert_eq!(embedded.cover.map(|c| c.len()), Some(100_000));
 }

@@ -334,6 +334,7 @@ impl Worker {
             named.title = some(&tags.title).unwrap_or(named.title);
             named.artist = some(&tags.artist).or(named.artist);
             named.album = some(&tags.album).or(named.album);
+            named.genre = some(&tags.genre).or(named.genre);
             if named != *track {
                 self.library.update_track(&named)?;
                 *track = named;

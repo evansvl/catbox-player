@@ -141,6 +141,8 @@ impl Library {
             file,
             artist: tags.artist,
             album: tags.album,
+            // Known now, even if there is none.
+            genre: Some(tags.genre.unwrap_or_default()),
             track_number: tags.track_number,
             disc_number: tags.disc_number,
             duration_ms: tags.duration_ms,
@@ -164,7 +166,7 @@ impl Library {
             .collect();
         tracks.sort_by_cached_key(|t| {
             (
-                t.artist.as_deref().map(str::to_lowercase),
+                t.main_artist().map(str::to_lowercase),
                 t.album.as_deref().map(str::to_lowercase),
                 t.disc_number,
                 t.track_number,
@@ -175,7 +177,7 @@ impl Library {
         Ok(tracks)
     }
 
-    /// Tracks whose title, artist and album together contain every word.
+    /// Tracks that match a search; see [`Track::matches`].
     pub fn search(&self, query: &str) -> Result<Vec<Track>> {
         let mut tracks = self.tracks()?;
         tracks.retain(|t| t.matches(query));

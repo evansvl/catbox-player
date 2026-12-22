@@ -26,6 +26,7 @@ pub(crate) struct Tags {
     pub title: Option<String>,
     pub artist: Option<String>,
     pub album: Option<String>,
+    pub genre: Option<String>,
     pub track_number: Option<u32>,
     pub disc_number: Option<u32>,
     pub duration_ms: u64,
@@ -47,10 +48,20 @@ pub(crate) fn read_tags(path: &Path) -> Result<Tags> {
         tags.title = text(tag.title());
         tags.artist = text(tag.artist());
         tags.album = text(tag.album());
+        tags.genre = genre_of([tag]);
         tags.track_number = tag.track();
         tags.disc_number = tag.disk();
     }
     Ok(tags)
+}
+
+fn genre_of<'a>(tags: impl IntoIterator<Item = &'a lofty::tag::Tag>) -> Option<String> {
+    let genres = tags.into_iter().map(|tag| {
+        let texts = tag.get_strings(ItemKey::Genre).map(str::trim);
+        let texts: Vec<_> = texts.filter(|text| !text.is_empty()).collect();
+        texts.join("; ")
+    });
+    genres.into_iter().find(|text| !text.is_empty())
 }
 
 /// What to write into a file that has come without tags.
@@ -59,6 +70,7 @@ pub struct NewTags {
     pub title: String,
     pub artist: String,
     pub album: String,
+    pub genre: String,
     /// A JPEG.
     pub cover: Option<Vec<u8>>,
 }
@@ -80,6 +92,7 @@ pub fn write_tags(path: &Path, new: &NewTags) -> Result<()> {
         (ItemKey::TrackTitle, &new.title),
         (ItemKey::TrackArtist, &new.artist),
         (ItemKey::AlbumTitle, &new.album),
+        (ItemKey::Genre, &new.genre),
     ] {
         if !text.is_empty() {
             tag.insert_text(key, text.clone());
@@ -104,6 +117,8 @@ pub struct Embedded {
     pub cover: Option<Vec<u8>>,
     /// Timestamps may be included.
     pub lyrics: Option<String>,
+    /// Several are separated by semicolons.
+    pub genre: Option<String>,
 }
 
 pub fn read_embedded(source: impl Read + Seek) -> Option<Embedded> {
@@ -127,7 +142,40 @@ pub fn read_embedded(source: impl Read + Seek) -> Option<Embedded> {
     // Those with timestamps are worth more.
     lyrics.sort_by_key(|text| crate::lyrics::parse(text).iter().all(|l| l.time.is_none()));
     let lyrics = lyrics.first().map(|text| (*text).to_owned());
-    Some(Embedded { cover, lyrics })
+    let genre = genre_of(file.tags());
+    Some(Embedded {
+        cover,
+        lyrics,
+        genre,
+    })
+}
+
+/// How much of the start of a file has to be there to read its tags, as far as
+/// `start` tells. This may grow as more of the file is known.
+pub(crate) fn tags_end(start: &[u8]) -> Option<u64> {
+    // The kind of file is recognized by what follows the tags.
+    const SOUND: u64 = 16 * 1024;
+    let number = |at: usize, bits: u32| {
+        let bytes = start.get(at..at + if bits == 7 { 4 } else { 3 })?;
+        Some(bytes.iter().fold(0u64, |n, b| n << bits | u64::from(*b)))
+    };
+    match start.get(..4)? {
+        [b'I', b'D', b'3', _] => Some(10 + number(6, 7).unwrap_or(0) + SOUND),
+        b"fLaC" => {
+            let mut at = 4u64;
+            // Blocks: one byte with the kind, three with the length.
+            while let Some(length) = number(at as usize + 1, 8) {
+                let last = start[at as usize] & 0x80 != 0;
+                at += 4 + length;
+                if last {
+                    return Some(at + SOUND);
+                }
+            }
+            Some(at + 4)
+        }
+        b"OggS" => Some(256 * 1024),
+        _ => None,
+    }
 }
 
 /// ReplayGain tags, if there are any.

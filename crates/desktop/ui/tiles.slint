@@ -70,7 +70,7 @@ component Tile inherits Rectangle {
     area := TouchArea { mouse-cursor: pointer; clicked => { root.open(); } }
 }
 
-// Albums or artists. Only the rows in sight exist.
+// Albums, artists or genres. Only the rows in sight exist.
 export component TileGrid inherits Rectangle {
     in property <[TileRow]> tiles;
     in property <bool> round;

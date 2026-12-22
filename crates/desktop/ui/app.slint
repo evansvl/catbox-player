@@ -19,6 +19,7 @@ export struct TrackRow {
     title: string,
     artist: string,
     album: string,
+    genre: string,
     duration: string,
     liked: bool,
     // Chosen, maybe along with others.
@@ -41,7 +42,7 @@ export struct TabRow {
 }
 
 // `group` is one album or artist; the last three are lists made by themselves.
-export enum View { all, liked, playlist, queue, albums, artists, group, recent, forgotten, favorite }
+export enum View { all, liked, playlist, queue, albums, artists, genres, group, recent, forgotten, favorite }
 export enum Page { none, welcome, new-playlist, rename-playlist, remove-playlist, share-playlist, edit-track, remove-track }
 
 component TrackLine inherits Rectangle {
@@ -286,8 +287,9 @@ export component AppWindow inherits Window {
         id == "all" ? view == View.all
             : id == "liked" ? view == View.liked
             : id == "queue" ? view == View.queue
-            : id == "albums" ? view == View.albums || (view == View.group && !group-is-artist)
-            : id == "artists" ? view == View.artists || (view == View.group && group-is-artist)
+            : id == "albums" ? view == View.albums || (view == View.group && group-kind == View.albums)
+            : id == "artists" ? view == View.artists || (view == View.group && group-kind == View.artists)
+            : id == "genres" ? view == View.genres || (view == View.group && group-kind == View.genres)
             : id == "smart" ? is-smart
             : view == View.playlist && playlist-id == id
     }
@@ -297,12 +299,13 @@ export component AppWindow inherits Window {
         else if (id == "queue") { show(View.queue, ""); }
         else if (id == "albums") { show(View.albums, ""); }
         else if (id == "artists") { show(View.artists, ""); }
+        else if (id == "genres") { show(View.genres, ""); }
         else if (id == "smart") { open-menu(MenuKind.smart, x, Theme.bar + 4px); }
         else { show(View.playlist, id); }
     }
 
     property <bool> is-smart: view == View.recent || view == View.forgotten || view == View.favorite;
-    property <bool> has-tiles: view == View.albums || view == View.artists;
+    property <bool> has-tiles: view == View.albums || view == View.artists || view == View.genres;
     // Rows have an order of their own, which can be changed.
     property <bool> can-move: query == "" && (view == View.queue || (view == View.playlist && sort == 0));
     // The row that dragged ones would go before, or -1.
@@ -376,7 +379,8 @@ export component AppWindow inherits Window {
     callback search(string);
     callback play(int);
     callback sort-by(int);
-    callback edit-track(string, string, string, string);
+    // File, title, artist, album and genre.
+    callback edit-track(string, string, string, string, string);
     callback rename-playlist(string, string);
     callback toggle();
     callback next();
@@ -419,9 +423,10 @@ export component AppWindow inherits Window {
         drop-row = -1;
     }
     function leave-group() {
-        root.show(root.group-is-artist ? View.artists : View.albums, "");
+        root.show(root.group-kind, "");
     }
-    in property <bool> group-is-artist;
+    // The list that an opened album, artist or genre is from.
+    in property <View> group-kind;
     function move-selection(by: int, extend: bool) {
         if (tracks.length > 0 && !has-tiles) {
             selected = clamp(selected + by, 0, tracks.length - 1);
@@ -656,7 +661,7 @@ export component AppWindow inherits Window {
                     Field {
                         icon: Icons.search;
                         clearable: true;
-                        placeholder-text: "Search titles, artists and albums";
+                        placeholder-text: "Search, also as genre:rock or artist:name";
                         text <=> root.query;
                         init => { self.focus(); }
                         edited(text) => { root.search(text); }
@@ -673,7 +678,7 @@ export component AppWindow inherits Window {
                     }
                     Rectangle {
                         width: 68px;
-                        border-radius: root.group-is-artist ? 34px : 6px;
+                        border-radius: root.group-kind == View.artists ? 34px : 6px;
                         background: Theme.raised;
                         clip: true;
                         Image { width: 100%; height: 100%; source: root.group.cover; image-fit: ImageFit.cover; }
@@ -1110,6 +1115,10 @@ export component AppWindow inherits Window {
                             Text { text: "Album"; color: Theme.dim; vertical-alignment: center; }
                             new-album := Field { text: root.edited.album; accepted => { save.clicked(); } }
                         }
+                        Row {
+                            Text { text: "Genre"; color: Theme.dim; vertical-alignment: center; }
+                            new-genre := Field { text: root.edited.genre; placeholder-text: "Rock; Indie"; accepted => { save.clicked(); } }
+                        }
                     }
                     save := Button {
                         text: "Save";
@@ -1117,7 +1126,7 @@ export component AppWindow inherits Window {
                         enabled: new-title.text != "";
                         clicked => {
                             if (new-title.text != "") {
-                                root.edit-track(root.edited.file, new-title.text, new-artist.text, new-album.text);
+                                root.edit-track(root.edited.file, new-title.text, new-artist.text, new-album.text, new-genre.text);
                                 root.page = Page.none;
                             }
                         }

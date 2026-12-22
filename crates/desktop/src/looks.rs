@@ -39,6 +39,15 @@ pub struct Looks {
 pub struct Look {
     pub name: String,
     pub text: String,
+    /// None for those built in.
+    pub file: Option<PathBuf>,
+}
+
+/// A look that was removed and can come back.
+pub enum Removed {
+    BuiltIn(String),
+    /// Where it was, and where it is now.
+    Own(PathBuf, PathBuf),
 }
 
 impl Looks {
@@ -62,24 +71,38 @@ impl Looks {
     }
 
     pub fn list(&self) -> Vec<Look> {
-        let mut own: Vec<Look> = fs::read_dir(&self.dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|entry| {
-                let path = entry.path();
-                let name = path.file_stem()?.to_str()?.to_owned();
-                let is_look = path.extension()?.eq_ignore_ascii_case("conf");
-                let text = is_look.then(|| read(&path).ok())??;
-                Some(Look { name, text })
-            })
-            .collect();
-        own.sort_by_key(|look| look.name.to_lowercase());
         let built_in = BUILT_IN.iter().map(|(name, text)| Look {
             name: (*name).to_owned(),
             text: text.replace("\r\n", "\n"),
+            file: None,
         });
-        built_in.chain(own).collect()
+        built_in.chain(own_looks(&self.dir)).collect()
+    }
+
+    /// Removed looks stay in a folder of their own.
+    fn removed(&self) -> PathBuf {
+        self.dir.join("removed")
+    }
+
+    /// Takes a look out of the list. One built in has to be hidden by the caller.
+    pub fn remove(&self, look: &Look) -> io::Result<Removed> {
+        let Some(file) = &look.file else {
+            return Ok(Removed::BuiltIn(look.name.clone()));
+        };
+        fs::create_dir_all(self.removed())?;
+        let target = free_name(&self.removed(), &look.name);
+        fs::rename(file, &target)?;
+        Ok(Removed::Own(file.clone(), target))
+    }
+
+    /// Puts a look back, beside another that has taken its name meanwhile.
+    pub fn put_back(&self, was: &Path, now: &Path) -> io::Result<()> {
+        let name = was.file_stem().unwrap_or_default().to_string_lossy();
+        let target = match was.exists() {
+            true => free_name(&self.dir, &name),
+            false => was.to_owned(),
+        };
+        fs::rename(now, target)
     }
 
     /// Keeps a look that exists nowhere else before another takes its place.
@@ -93,21 +116,13 @@ impl Looks {
             style
         };
         let same = |look: &Look| essence(&look.text) == essence(text);
-        if self.list().iter().any(same) {
+        // One that was removed while in use is not wanted back.
+        let removed = own_looks(&self.removed());
+        if self.list().iter().chain(&removed).any(same) {
             return Ok(());
         }
         fs::create_dir_all(&self.dir)?;
-        let names = (1..).map(|n| match n {
-            1 => "My look.conf".to_owned(),
-            n => format!("My look {n}.conf"),
-        });
-        for name in names {
-            let path = self.dir.join(name);
-            if !path.exists() {
-                return fs::write(path, text);
-            }
-        }
-        Ok(())
+        fs::write(free_name(&self.dir, "My look"), text)
     }
 
     /// Adds a look from a file, without replacing one of the same name.
@@ -120,6 +135,38 @@ impl Looks {
         }
         Ok(text)
     }
+}
+
+/// `name.conf`, or `name 2.conf` and so on if there is one.
+fn free_name(dir: &Path, name: &str) -> PathBuf {
+    let mut path = dir.join(format!("{name}.conf"));
+    let mut number = 2;
+    while path.exists() {
+        path = dir.join(format!("{name} {number}.conf"));
+        number += 1;
+    }
+    path
+}
+
+fn own_looks(dir: &Path) -> Vec<Look> {
+    let mut own: Vec<Look> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            let name = path.file_stem()?.to_str()?.to_owned();
+            let is_look = path.extension()?.eq_ignore_ascii_case("conf");
+            let text = is_look.then(|| read(&path).ok())??;
+            Some(Look {
+                name,
+                text,
+                file: Some(path),
+            })
+        })
+        .collect();
+    own.sort_by_key(|look| look.name.to_lowercase());
+    own
 }
 
 fn read(path: &Path) -> io::Result<String> {
@@ -512,6 +559,27 @@ mod tests {
         looks.keep("bind = , Q, close", false).unwrap();
         let names: Vec<_> = looks.list().into_iter().map(|l| l.name).collect();
         assert_eq!(names[BUILT_IN.len()..], ["My look", "My look 2"]);
+    }
+
+    #[test]
+    fn a_removed_look_comes_back_only_when_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let looks = Looks::new(dir.path());
+        let text = "shape {\ngap = 3\n}";
+        looks.keep(text, true).unwrap();
+        let own = looks.list().pop().unwrap();
+        let Removed::Own(was, now) = looks.remove(&own).unwrap() else {
+            panic!("it is not built in");
+        };
+        // It was in use, and another is chosen.
+        looks.keep(text, true).unwrap();
+        assert_eq!(looks.list().len(), BUILT_IN.len());
+        looks.keep("shape {\ngap = 4\n}", true).unwrap();
+        looks.put_back(&was, &now).unwrap();
+        let names: Vec<_> = looks.list().into_iter().map(|l| l.name).collect();
+        assert_eq!(names[BUILT_IN.len()..], ["My look", "My look 2"]);
+        let built_in = looks.remove(&looks.list()[0]).unwrap();
+        assert!(matches!(built_in, Removed::BuiltIn(name) if name == "Gold"));
     }
 
     #[test]

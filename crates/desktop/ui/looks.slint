@@ -1,5 +1,5 @@
 import { Button, ScrollView, TextEdit } from "controls.slint";
-import { Fill, Theme } from "theme.slint";
+import { Fill, Icons, Theme } from "theme.slint";
 import { Bar, Choice } from "widgets.slint";
 
 export struct LookRow {
@@ -23,6 +23,12 @@ export component LooksPanel inherits Rectangle {
     callback choose-opacity(float);
     callback edited(string);
     callback choose(int);
+    callback remove(int);
+    // The look removed last, and whether some of the player's own are hidden.
+    in property <string> removed;
+    in property <bool> has-hidden;
+    callback undo-remove();
+    callback show-hidden();
     callback import();
     callback save();
     // Shows or hides the mini player, to see its look.
@@ -34,7 +40,7 @@ export component LooksPanel inherits Rectangle {
     property <int> columns: max(1, floor((shelf-width + space) / (88px + space)));
     property <length> chip-width: (shelf-width - (columns - 1) * space) / columns;
     property <length> chip-height: 40px;
-    property <length> all-rows: ceil(looks.length / columns) * (chip-height + space) - space;
+    property <length> all-rows: max(1, ceil(looks.length / columns)) * (chip-height + space) - space;
 
     forward-focus: editor;
 
@@ -80,7 +86,48 @@ export component LooksPanel inherits Rectangle {
                     mouse-cursor: pointer;
                     clicked => { root.choose(i); }
                 }
+                if chip-area.has-hover || remove-area.has-hover: Rectangle {
+                    x: parent.width - self.width - 4px;
+                    y: 4px;
+                    width: 18px;
+                    height: 18px;
+                    border-radius: 9px;
+                    background: remove-area.has-hover ? Theme.error : look.text.transparentize(0.85);
+                    Path {
+                        width: 10px;
+                        height: 10px;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        commands: Icons.close;
+                        fill: remove-area.has-hover ? white : look.text;
+                    }
+                }
+                // Always there, or it would go away together with the pointer.
+                remove-area := TouchArea {
+                    x: parent.width - self.width;
+                    y: 0;
+                    width: 26px;
+                    height: 26px;
+                    mouse-cursor: pointer;
+                    accessible-role: button;
+                    accessible-label: "Remove look " + look.name;
+                    accessible-action-default => { root.remove(i); }
+                    clicked => { root.remove(i); }
+                }
             }
+        }
+        if root.removed != "" || root.has-hidden: HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: root.removed != "" ? "“" + root.removed + "” is removed" : "Some of the built-in looks are hidden";
+                color: Theme.dim;
+                font-size: 12px;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
+            if root.removed != "": Button { text: "Undo"; clicked => { root.undo-remove(); } }
+            if root.has-hidden: Button { text: "Show hidden"; clicked => { root.show-hidden(); } }
         }
         if root.has-materials: HorizontalLayout {
             spacing: 6px;

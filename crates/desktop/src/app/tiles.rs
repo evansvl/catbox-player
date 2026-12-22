@@ -1,42 +1,75 @@
-//! Albums and artists with their covers.
+//! Albums, artists and genres with their covers.
 
-use std::collections::HashMap;
-use std::sync::mpsc::Receiver;
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex, MutexGuard};
 
+use catbox_core::same_name;
 use slint::Model;
 
 use super::*;
 use crate::TileRow;
 
 const COVER_SIZE: u32 = 256;
+/// Covers looked for at the same time.
+const FINDERS: usize = 6;
 
-/// One album, or everything by one artist.
+/// One album, or everything by one artist or in one genre.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Group {
     Album(Option<String>, String),
     Artist(String),
+    Genre(String),
 }
 
 impl Group {
     pub(super) fn contains(&self, track: &Track) -> bool {
         match self {
             Self::Album(artist, album) => {
-                track.album.as_ref() == Some(album) && track.artist == *artist
+                track.album.as_ref() == Some(album) && track.main_artist() == artist.as_deref()
             }
-            Self::Artist(artist) => track.artist.as_ref() == Some(artist),
+            Self::Artist(artist) => track.artists().iter().any(|a| same_name(a, artist)),
+            Self::Genre(genre) => track.genres().iter().any(|g| same_name(g, genre)),
         }
     }
 
-    fn of(track: &Track, artists: bool) -> Option<Self> {
-        if artists {
-            return track.artist.clone().map(Self::Artist);
+    /// Those a track belongs to: many, if several artists made it.
+    fn of(track: &Track, kind: View) -> Vec<Self> {
+        let names = |names: Vec<&str>, group: fn(String) -> Self| {
+            names.into_iter().map(|n| group(n.to_owned())).collect()
+        };
+        match kind {
+            View::Artists => names(track.artists(), Self::Artist),
+            View::Genres => names(track.genres(), Self::Genre),
+            _ => {
+                let artist = track.main_artist().map(str::to_owned);
+                let album = track.album.clone();
+                album.map(|a| Self::Album(artist, a)).into_iter().collect()
+            }
         }
-        Some(Self::Album(track.artist.clone(), track.album.clone()?))
+    }
+
+    /// The list it is in.
+    fn kind(&self) -> View {
+        match self {
+            Self::Album(..) => View::Albums,
+            Self::Artist(_) => View::Artists,
+            Self::Genre(_) => View::Genres,
+        }
+    }
+
+    /// Artists and genres are the same in any letters.
+    fn key(&self) -> Self {
+        match self {
+            Self::Album(..) => self.clone(),
+            Self::Artist(name) => Self::Artist(name.to_lowercase()),
+            Self::Genre(name) => Self::Genre(name.to_lowercase()),
+        }
     }
 
     fn title(&self) -> &str {
         match self {
-            Self::Album(_, name) | Self::Artist(name) => name,
+            Self::Album(_, name) | Self::Artist(name) | Self::Genre(name) => name,
         }
     }
 }
@@ -47,22 +80,24 @@ pub(super) struct Tile {
     tracks: Vec<Track>,
 }
 
-/// Groups in the order their first tracks have.
-fn tiles(tracks: Vec<Track>, artists: bool) -> Vec<Tile> {
+/// Albums in the order their first tracks have, the others by name.
+fn tiles(tracks: &[Track], kind: View) -> Vec<Tile> {
     let mut tiles: Vec<Tile> = Vec::new();
     let mut places = HashMap::new();
     for track in tracks {
-        let Some(group) = Group::of(&track, artists) else {
-            continue;
-        };
-        let place = *places.entry(group.clone()).or_insert_with(|| {
-            tiles.push(Tile {
-                group,
-                tracks: Vec::new(),
+        for group in Group::of(track, kind) {
+            let place = *places.entry(group.key()).or_insert_with(|| {
+                tiles.push(Tile {
+                    group,
+                    tracks: Vec::new(),
+                });
+                tiles.len() - 1
             });
-            tiles.len() - 1
-        });
-        tiles[place].tracks.push(track);
+            tiles[place].tracks.push(track.clone());
+        }
+    }
+    if kind != View::Albums {
+        tiles.sort_by_cached_key(|tile| tile.group.title().to_lowercase());
     }
     tiles
 }
@@ -74,9 +109,17 @@ fn count(n: usize, one: &str, many: &str) -> String {
 fn row(tile: &Tile) -> TileRow {
     let tracks = count(tile.tracks.len(), "track", "tracks");
     let details = match &tile.group {
-        Group::Album(Some(artist), _) => format!("{artist} · {tracks}"),
+        Group::Album(Some(main), _) => {
+            // All of them may be by the same two.
+            let first = tile.tracks[0].artist.as_deref().unwrap_or(main);
+            let same = tile
+                .tracks
+                .iter()
+                .all(|t| t.artist.as_deref() == Some(first));
+            format!("{} · {tracks}", if same { first } else { main })
+        }
         Group::Album(None, _) => tracks,
-        Group::Artist(_) => {
+        Group::Artist(_) | Group::Genre(_) => {
             let albums: HashSet<_> = tile
                 .tracks
                 .iter()
@@ -96,15 +139,16 @@ fn row(tile: &Tile) -> TileRow {
 }
 
 impl App {
-    /// Shows a grid of albums or artists that match the search.
+    /// Shows a grid of albums, artists or genres that match the search.
     pub(super) fn show_tiles(&self, tracks: Vec<Track>) {
-        let artists = self.ui.get_view() == View::Artists;
-        let tiles = tiles(tracks, artists);
-        let summary = if artists {
-            count(tiles.len(), "artist", "artists")
-        } else {
-            count(tiles.len(), "album", "albums")
+        let kind = self.ui.get_view();
+        let tiles = tiles(&tracks, kind);
+        let (one, many) = match kind {
+            View::Artists => ("artist", "artists"),
+            View::Genres => ("genre", "genres"),
+            _ => ("album", "albums"),
         };
+        let summary = count(tiles.len(), one, many);
         self.ui.set_summary(summary.into());
         let covers = self.covers.borrow();
         let mut wanted = Vec::new();
@@ -133,8 +177,7 @@ impl App {
             (tile.group.clone(), row)
         });
         let Some((group, row)) = opened else { return };
-        self.ui
-            .set_group_is_artist(matches!(group, Group::Artist(_)));
+        self.ui.set_group_kind(group.kind());
         self.ui.set_group(row);
         *self.group.borrow_mut() = Some(group);
         self.ui.invoke_show(View::Group, "".into());
@@ -143,8 +186,7 @@ impl App {
     fn ask_for_covers(&self, wanted: Vec<(Group, Vec<Track>)>) {
         let downloader = self.playback.borrow().downloader.clone();
         if let Some(downloader) = downloader {
-            // Fails only if the thread has died; then there are no covers.
-            let _ = self.cover_jobs.send((downloader, wanted));
+            self.cover_jobs.replace(downloader, wanted);
         }
     }
 
@@ -167,29 +209,99 @@ impl App {
     }
 }
 
-pub(super) type CoverJob = (Downloader, Vec<(Group, Vec<Track>)>);
+/// Covers to find. A new list takes the place of the old one.
+#[derive(Default)]
+pub(super) struct CoverJobs {
+    state: Mutex<Wanted>,
+    changed: Condvar,
+}
 
-/// Finds covers one by one. A new list takes the place of the old one.
-pub(super) fn find_covers(dir: &Path, jobs: Receiver<CoverJob>) {
+#[derive(Default)]
+struct Wanted {
+    downloader: Option<Downloader>,
+    waiting: VecDeque<(Group, Vec<Track>)>,
+    /// Being looked for right now.
+    busy: HashSet<Group>,
+}
+
+impl CoverJobs {
+    fn lock(&self) -> MutexGuard<'_, Wanted> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn replace(&self, downloader: Downloader, wanted: Vec<(Group, Vec<Track>)>) {
+        let mut state = self.lock();
+        state.downloader = Some(downloader);
+        state.waiting = wanted.into();
+        state.waiting = std::mem::take(&mut state.waiting)
+            .into_iter()
+            .filter(|(group, _)| !state.busy.contains(group))
+            .collect();
+        drop(state);
+        self.changed.notify_all();
+    }
+
+    fn next(&self) -> (Downloader, Group, Vec<Track>) {
+        let mut state = self.lock();
+        loop {
+            if let Some(downloader) = state.downloader.clone()
+                && let Some((group, tracks)) = state.waiting.pop_front()
+            {
+                state.busy.insert(group.clone());
+                return (downloader, group, tracks);
+            }
+            state = self.changed.wait(state).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+}
+
+pub(super) fn find_covers(dir: &Path) -> Arc<CoverJobs> {
     let dir = dir.join("covers");
-    std::thread::spawn(move || {
-        let _ = std::fs::create_dir_all(&dir);
-        let mut job = jobs.recv().ok();
-        while let Some((downloader, wanted)) = job.take() {
-            for (group, tracks) in wanted {
-                if let Some(cover) = find_cover(&dir, &downloader, &tracks) {
+    let _ = std::fs::create_dir_all(&dir);
+    let jobs = Arc::new(CoverJobs::default());
+    for _ in 0..FINDERS {
+        let (jobs, dir) = (jobs.clone(), dir.clone());
+        std::thread::spawn(move || {
+            loop {
+                let (downloader, group, tracks) = jobs.next();
+                let cover = find_cover(&dir, &downloader, &tracks);
+                jobs.lock().busy.remove(&group);
+                if let Some(cover) = cover {
                     post(move |app| app.on_cover(group, cover));
                 }
-                job = jobs.try_iter().last();
-                if job.is_some() {
-                    break;
-                }
             }
-            if job.is_none() {
-                job = jobs.recv().ok();
-            }
-        }
-    });
+        });
+    }
+    jobs
+}
+
+fn cover_path(dir: &Path, track: &Track) -> PathBuf {
+    dir.join(format!("{}.jpg", track.file))
+}
+
+/// Writes down a small copy of a cover, or that there is none.
+pub(super) fn keep_cover(
+    dir: &Path,
+    track: &Track,
+    cover: Option<Vec<u8>>,
+) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
+    static LAST: AtomicUsize = AtomicUsize::new(0);
+    let picture = cover.and_then(|data| image::load_from_memory(&data).ok());
+    let small = picture.map(|p| p.thumbnail(COVER_SIZE, COVER_SIZE).to_rgb8());
+    // Two artists of one track may be looked at together, so that a file must
+    // not be seen half written. Without it the cover is found again next time.
+    let number = LAST.fetch_add(1, Ordering::Relaxed);
+    let draft = dir.join(format!("{number}.tmp"));
+    let written = match &small {
+        Some(small) => small
+            .save_with_format(&draft, image::ImageFormat::Jpeg)
+            .is_ok(),
+        None => std::fs::write(&draft, "").is_ok(),
+    };
+    if !written || std::fs::rename(&draft, cover_path(dir, track)).is_err() {
+        let _ = std::fs::remove_file(&draft);
+    }
+    small.map(|small| pixels(&image::DynamicImage::from(small).to_rgba8()))
 }
 
 fn find_cover(
@@ -197,35 +309,27 @@ fn find_cover(
     downloader: &Downloader,
     tracks: &[Track],
 ) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
-    let path = |track: &Track| dir.join(format!("{}.jpg", track.file));
     // An empty file stands for a track without a cover.
-    let known = |track: &&Track| path(track).exists();
+    let known = |track: &&Track| cover_path(dir, track).exists();
     if let Some(picture) = tracks
         .iter()
         .filter(known)
-        .find_map(|t| image::open(path(t)).ok())
+        .find_map(|t| image::open(cover_path(dir, t)).ok())
     {
         return Some(pixels(&picture.to_rgba8()));
     }
-    // Reading those on disk costs nothing; of the others the first will do.
+    // Reading those on disk costs nothing; of the others a few will do.
     let on_disk = |track: &&Track| downloader.cache().get(&track.file).is_some();
     let (near, far): (Vec<_>, Vec<_>) = tracks.iter().filter(|t| !known(t)).partition(on_disk);
-    for track in near.into_iter().chain(far.into_iter().take(1)) {
+    for track in near.into_iter().chain(far.into_iter().take(3)) {
         // A failure may be due to the network, so it is not remembered.
         let Ok(embedded) = downloader.peek(track) else {
             continue;
         };
-        let picture = embedded
-            .cover
-            .and_then(|data| image::load_from_memory(&data).ok());
-        let Some(picture) = picture else {
-            let _ = std::fs::write(path(track), "");
-            continue;
-        };
-        let small = picture.thumbnail(COVER_SIZE, COVER_SIZE).to_rgb8();
-        // Without the file it is found again next time.
-        let _ = small.save(path(track));
-        return Some(pixels(&image::DynamicImage::from(small).to_rgba8()));
+        let cover = keep_cover(dir, track, embedded.cover);
+        if cover.is_some() {
+            return cover;
+        }
     }
     None
 }
@@ -253,13 +357,39 @@ mod tests {
             track("d.mp3", Some("X"), None),
             track("e.mp3", None, None),
         ];
-        let albums = tiles(all.clone(), false);
+        let albums = tiles(&all, View::Albums);
         assert_eq!(albums.len(), 2, "albums of one name by two artists");
         assert_eq!(row(&albums[0]).details, "X · 2 tracks");
         assert!(albums[0].group.contains(&all[2]) && !albums[0].group.contains(&all[1]));
-        let artists = tiles(all, true);
+        let artists = tiles(&all, View::Artists);
         assert_eq!(artists.len(), 2);
         assert_eq!(row(&artists[0]).details, "1 album · 3 tracks");
         assert_eq!(row(&artists[1]).details, "1 album · 1 track");
+    }
+
+    #[test]
+    fn a_track_by_two_is_with_both() {
+        let track = |file: &str, artist: &str, genre: &str| -> Track {
+            serde_json::from_value(serde_json::json!({
+                "file": file, "title": file, "sha256": "",
+                "artist": artist, "album": "Best", "genre": genre,
+            }))
+            .unwrap()
+        };
+        let all = [
+            track("a.mp3", "X", "Rock"),
+            track("b.mp3", "x feat. B", "rock; Pop"),
+        ];
+        let titles = |kind| -> Vec<(String, usize)> {
+            let tiles = tiles(&all, kind);
+            let title = |t: &Tile| (t.group.title().to_owned(), t.tracks.len());
+            tiles.iter().map(title).collect()
+        };
+        assert_eq!(titles(View::Artists), [("B".into(), 1), ("X".into(), 2)]);
+        assert_eq!(
+            titles(View::Genres),
+            [("Pop".into(), 1), ("Rock".into(), 2)]
+        );
+        assert!(Group::Artist("X".into()).contains(&all[1]));
     }
 }

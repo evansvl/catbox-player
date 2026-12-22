@@ -2,6 +2,7 @@
 //! interface thread.
 
 mod extras;
+mod genres;
 mod importing;
 mod listening;
 mod menus;
@@ -31,12 +32,13 @@ use slint::{
 };
 use souvlaki::{MediaControlEvent, SeekDirection};
 
+use self::genres::GenreJob;
 use self::importing::Importing;
 use self::listening::Listening;
-use self::tiles::{CoverJob, Group, Tile};
+use self::tiles::{CoverJobs, Group, Tile};
 use crate::discord::{self, Discord, Playing};
 use crate::leveling::{Gains, Measurer, Mode};
-use crate::looks::{self, Frame, Look, Looks};
+use crate::looks::{self, Frame, Look, Looks, Removed};
 use crate::media_keys::MediaKeys;
 use crate::playback::{Change, Playback};
 use crate::queue::{Queue, Repeat};
@@ -130,11 +132,13 @@ pub struct App {
     /// The rows on screen, and where a series chosen with Shift begins.
     tracks: RefCell<Rc<VecModel<TrackRow>>>,
     anchor: Cell<usize>,
-    /// Albums or artists on screen, and the one that was opened.
+    /// Albums, artists or genres on screen, and the one that was opened.
     tiles: RefCell<Vec<Tile>>,
     group: RefCell<Option<Group>>,
     covers: RefCell<HashMap<Group, Image>>,
-    cover_jobs: Sender<CoverJob>,
+    cover_jobs: Arc<CoverJobs>,
+    genre_jobs: Sender<GenreJob>,
+    genres_soon: Timer,
     listening: RefCell<Listening>,
     discord: RefCell<Option<Discord>>,
     shown_in_discord: RefCell<Option<Playing>>,
@@ -166,6 +170,7 @@ pub struct App {
     looks: Looks,
     /// Looks behind the list in the editor.
     look_list: RefCell<Vec<Look>>,
+    removed_look: RefCell<Option<Removed>>,
     style: RefCell<Style>,
     /// The current cover, for looks that take their colors from it.
     picture: RefCell<Option<Arc<image::RgbaImage>>>,
@@ -211,8 +216,8 @@ pub fn run(dir: &Path, endpoints: Endpoints, hidden: bool) -> Result<()> {
     let jobs = worker::start(dir, endpoints.clone(), cache.clone(), |update| {
         post(move |app| app.on_update(update))
     })?;
-    let (cover_jobs, jobs_for_covers) = std::sync::mpsc::channel();
-    tiles::find_covers(dir, jobs_for_covers);
+    let cover_jobs = tiles::find_covers(dir);
+    let genre_jobs = genres::find_genres(dir);
     let app = Rc::new(App {
         tracks: RefCell::default(),
         anchor: Cell::default(),
@@ -220,6 +225,8 @@ pub fn run(dir: &Path, endpoints: Endpoints, hidden: bool) -> Result<()> {
         group: RefCell::default(),
         covers: RefCell::default(),
         cover_jobs,
+        genre_jobs,
+        genres_soon: Timer::default(),
         listening: RefCell::default(),
         discord: RefCell::default(),
         shown_in_discord: RefCell::default(),
@@ -246,6 +253,7 @@ pub fn run(dir: &Path, endpoints: Endpoints, hidden: bool) -> Result<()> {
         tools: dir.join("tools"),
         looks: Looks::new(dir),
         look_list: RefCell::default(),
+        removed_look: RefCell::default(),
         style: RefCell::default(),
         picture: RefCell::default(),
         wallpaper_of: RefCell::default(),
@@ -520,6 +528,12 @@ impl App {
                 app.replace_look(&text);
             }
         });
+        on!(looks, on_remove, |app, row| app.remove_look(row as usize));
+        on!(looks, on_undo_remove, |app| app.undo_remove_look());
+        on!(looks, on_show_hidden, |app| {
+            app.remember("hidden_looks", &[""; 0]);
+            app.set_removed_look(None, "");
+        });
         on!(looks, on_try_mini, |app| app.try_mini());
         on!(looks, on_import, |_app| {
             std::thread::spawn(|| {
@@ -573,8 +587,8 @@ impl App {
             app.remember("sort", &(column, descending));
             app.reload();
         });
-        on!(on_edit_track, |app, file, title, artist, album| {
-            app.edit_track(&file, &title, &artist, &album)
+        on!(on_edit_track, |app, file, title, artist, album, genre| {
+            app.edit_track(&file, [&title, &artist, &album, &genre])
         });
         on!(on_rename_playlist, |app, id, name| app.edit(|library| {
             if let Some(mut playlist) = playlist(library, &id)? {
@@ -887,12 +901,63 @@ impl App {
     }
 
     fn list_looks(&self) {
-        let list = self.looks.list();
+        let mut list = self.looks.list();
+        let hidden = self.hidden_looks();
+        list.retain(|look| look.file.is_some() || !hidden.contains(&look.name));
+        self.windows.looks.set_has_hidden(!hidden.is_empty());
         let rows: Vec<_> = list.iter().map(looks::row).collect();
         self.windows
             .looks
             .set_looks(ModelRc::new(VecModel::from(rows)));
         *self.look_list.borrow_mut() = list;
+    }
+
+    /// Those built in cannot be deleted, only left out.
+    fn hidden_looks(&self) -> Vec<String> {
+        let hidden = self.library.borrow().setting("hidden_looks");
+        hidden.ok().flatten().unwrap_or_default()
+    }
+
+    fn remove_look(&self, row: usize) {
+        let removed = match self.look_list.borrow().get(row) {
+            Some(look) => self.looks.remove(look).map(|r| (r, look.name.clone())),
+            None => return,
+        };
+        match removed {
+            Ok((removed, name)) => {
+                if let Removed::BuiltIn(name) = &removed {
+                    let mut hidden = self.hidden_looks();
+                    hidden.push(name.clone());
+                    self.remember("hidden_looks", &hidden);
+                }
+                self.set_removed_look(Some(removed), &name);
+            }
+            Err(error) => self.show_status(&format!("Cannot remove the look: {error}"), true),
+        }
+    }
+
+    fn undo_remove_look(&self) {
+        match self.removed_look.take() {
+            Some(Removed::BuiltIn(name)) => {
+                let mut hidden = self.hidden_looks();
+                hidden.retain(|other| *other != name);
+                self.remember("hidden_looks", &hidden);
+            }
+            Some(Removed::Own(was, now)) => {
+                if let Err(error) = self.looks.put_back(&was, &now) {
+                    self.show_status(&format!("Cannot bring the look back: {error}"), true);
+                }
+            }
+            None => {}
+        }
+        self.set_removed_look(None, "");
+    }
+
+    /// What "Undo" would bring back.
+    fn set_removed_look(&self, removed: Option<Removed>, name: &str) {
+        *self.removed_look.borrow_mut() = removed;
+        self.windows.looks.set_removed(name.into());
+        self.list_looks();
     }
 
     fn save_look_later(self: &Rc<Self>) {
@@ -1149,7 +1214,7 @@ impl App {
         let query = self.ui.get_query();
         self.positions.borrow_mut().clear();
         let mut shown: Vec<Track> = match self.ui.get_view() {
-            View::All | View::Albums | View::Artists => all,
+            View::All | View::Albums | View::Artists | View::Genres => all,
             View::Recent | View::Forgotten | View::Favorite => self.pick(all, view)?,
             View::Group => {
                 let group = self.group.borrow();
@@ -1213,7 +1278,7 @@ impl App {
             && self.style.borrow().album_titles != AlbumTitles::None
             && (worth_grouping(&shown) || view == View::Group);
         // An album that was opened has its title above the list.
-        let one_album = view == View::Group && !self.ui.get_group_is_artist();
+        let one_album = view == View::Group && self.ui.get_group_kind() == View::Albums;
         let mut rows = Vec::with_capacity(shown.len());
         let mut files = Vec::with_capacity(shown.len());
         let mut previous = None;
@@ -1227,7 +1292,7 @@ impl App {
             previous = Some(track);
         }
         self.ui.set_grouped(grouped);
-        if matches!(view, View::Albums | View::Artists) {
+        if matches!(view, View::Albums | View::Artists | View::Genres) {
             self.show_rows(Vec::new(), Vec::new());
             self.show_tiles(shown);
         } else {
@@ -1260,6 +1325,7 @@ impl App {
                 self.ui.set_page(Page::None);
                 self.restore_session();
                 self.measure_missing();
+                self.find_genres_later();
                 self.sync_now();
             }
             Update::Account(None) => self.ui.set_page(Page::Welcome),
@@ -1268,6 +1334,7 @@ impl App {
                 self.show_lyrics();
                 self.update_gains();
                 self.measure_missing();
+                self.find_genres_later();
             }
             Update::NeedsSync => self.sync_later(),
             Update::Imported => self.on_imported(),
@@ -1340,13 +1407,14 @@ impl App {
         self.playback.borrow().track().map(FileName::as_str) == Some(file)
     }
 
-    fn edit_track(self: &Rc<Self>, file: &str, title: &str, artist: &str, album: &str) {
+    fn edit_track(self: &Rc<Self>, file: &str, [title, artist, album, genre]: [&str; 4]) {
         let given = |text: &str| Some(text.trim().to_owned()).filter(|t| !t.is_empty());
         self.edit(|library| {
             if let Some(mut track) = library.track(&file.parse()?)? {
                 track.title = given(title).unwrap_or(track.title);
                 track.artist = given(artist);
                 track.album = given(album);
+                track.genre = Some(genre.trim().to_owned());
                 library.update_track(&track)?;
             }
             Ok(())
@@ -1920,7 +1988,7 @@ fn sort(tracks: &mut [Track], column: i32, descending: bool) {
 }
 
 fn same_album(a: &Track, b: &Track) -> bool {
-    (&a.album, &a.artist) == (&b.album, &b.artist)
+    a.album == b.album && a.main_artist() == b.main_artist()
 }
 
 /// Titles above albums help only where albums have a few tracks each.
@@ -1954,6 +2022,7 @@ fn track_row(track: &Track, liked: bool) -> TrackRow {
         title: track.title.as_str().into(),
         artist: track.artist.as_deref().unwrap_or_default().into(),
         album: track.album.as_deref().unwrap_or_default().into(),
+        genre: track.genre.as_deref().unwrap_or_default().into(),
         duration: format!("{}:{:02}", seconds / 60, seconds % 60).into(),
         liked,
         marked: false,

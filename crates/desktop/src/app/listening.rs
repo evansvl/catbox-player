@@ -107,10 +107,11 @@ impl App {
             .iter()
             .filter_map(|t| Some((t, *plays.get(&t.file)?)))
             .collect();
-        let mut artists = HashMap::<&str, Plays>::new();
+        let mut artists = HashMap::<String, (&str, Plays)>::new();
         for (track, plays) in &heard {
-            if let Some(artist) = &track.artist {
-                *artists.entry(artist).or_default() += *plays;
+            for artist in track.artists() {
+                let known = artists.entry(artist.to_lowercase());
+                known.or_insert((artist, Plays::default())).1 += *plays;
             }
         }
         // The totals include tracks that are not in the library any more.
@@ -127,7 +128,7 @@ impl App {
             stat_row(&track.title, artist, *plays, most)
         });
         stats.set_top_tracks(ModelRc::new(rows.collect::<VecModel<_>>()));
-        let mut artists: Vec<_> = artists.into_iter().collect();
+        let mut artists: Vec<_> = artists.into_values().collect();
         artists.sort_by_key(|(name, p)| (std::cmp::Reverse((p.count, p.seconds)), *name));
         let most = artists.first().map_or(0, |(_, p)| p.count);
         let rows = artists.iter().take(10);
