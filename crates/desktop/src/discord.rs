@@ -150,12 +150,21 @@ fn activity(playing: &Playing) -> Value {
         activity["state"] = text(&by).into();
     }
     if let Some(cover) = &playing.cover {
-        activity["assets"] = json!({"large_image": cover});
+        activity["assets"] = json!({"large_image": through_cache(cover)});
     }
     if let Some(page) = playing.button {
         activity["buttons"] = json!([{"label": "Get Catbox Player", "url": page}]);
     }
     activity
+}
+
+/// Discord's servers fetch the picture themselves, and mostly fail to get it
+/// from catbox. This public cache gets it reliably and passes it on.
+fn through_cache(address: &str) -> String {
+    match address.strip_prefix("https://files.catbox.moe/") {
+        Some(file) => format!("https://wsrv.nl/?url=files.catbox.moe/{file}"),
+        None => address.to_owned(),
+    }
 }
 
 /// Discord wants at least two characters.
@@ -254,7 +263,7 @@ mod tests {
         assert_eq!(activity["state"], "Artist · Album");
         assert_eq!(
             activity["assets"]["large_image"],
-            "https://files.catbox.moe/abc123.jpg"
+            "https://wsrv.nl/?url=files.catbox.moe/abc123.jpg"
         );
         assert_eq!(activity["buttons"][0]["url"], "https://example.com");
         assert_eq!(
