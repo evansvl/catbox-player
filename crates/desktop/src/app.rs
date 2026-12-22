@@ -159,6 +159,8 @@ pub struct App {
     cover_of: RefCell<Option<FileName>>,
     /// Lyrics found inside the current file.
     embedded_lyrics: RefCell<Option<String>>,
+    /// Tracks whose lyrics had no times, and were searched for since the start.
+    timed_for: RefCell<HashSet<FileName>>,
     /// Start of each line on screen, if they are known.
     lyric_times: RefCell<Vec<Duration>>,
     /// The track lyrics are being searched for, and what was found.
@@ -246,6 +248,7 @@ pub fn run(dir: &Path, endpoints: Endpoints, hidden: bool) -> Result<()> {
         cover_file: std::path::absolute(dir)?.join("cover.png"),
         cover_of: RefCell::default(),
         embedded_lyrics: RefCell::default(),
+        timed_for: RefCell::default(),
         lyric_times: RefCell::default(),
         lyrics_for: RefCell::default(),
         found: RefCell::default(),
@@ -387,6 +390,7 @@ impl App {
             1 => app.act(Action::Maximize),
             _ => app.act(Action::Close),
         });
+        on!(on_find_now, |app| app.find_now());
         on!(on_toggle_panel, |app| {
             let shown = !app.ui.get_show_panel();
             app.ui.set_show_panel(shown);
@@ -456,6 +460,10 @@ impl App {
             app.remember("updates", &on);
             app.check_updates();
         });
+        on!(settings, on_check_updates, |app| app.ask_for_update(true));
+        on!(settings, on_install_update, |app| app.install_update());
+        let version = concat!("Version ", env!("CARGO_PKG_VERSION"));
+        settings.set_update_status(version.into());
         on!(settings, on_toggle_auto_lyrics, |app| {
             let automatic = !app.windows.settings.get_auto_lyrics();
             app.windows.settings.set_auto_lyrics(automatic);
@@ -1534,6 +1542,31 @@ impl App {
         self.library.borrow().track(&file).ok().flatten()
     }
 
+    fn row_of_current(&self) -> Option<i32> {
+        let current = self.playback.borrow().track()?.clone();
+        let rows = self.rows.borrow();
+        let row = rows.iter().position(|row| row.as_ref() == Some(&current))?;
+        Some(row as i32)
+    }
+
+    /// Brings the current track into view, in all music if it is not in the
+    /// list on screen.
+    fn find_now(&self) {
+        if self.playback.borrow().track().is_none() {
+            return;
+        }
+        if self.row_of_current().is_none() {
+            self.ui.invoke_close_search();
+            self.ui.invoke_show(View::All, "".into());
+        }
+        // The list has to learn its length first.
+        post(|app| {
+            if let Some(row) = app.row_of_current() {
+                app.ui.invoke_reveal(row, true);
+            }
+        });
+    }
+
     fn show_playback(&self) {
         self.show_now();
         let track = self.current_track();
@@ -1557,6 +1590,12 @@ impl App {
             *self.cover_of.borrow_mut() = file;
             self.begin_listening();
             self.show_lyrics();
+            // The queue on screen changes first.
+            post(|app| {
+                if let Some(row) = app.row_of_current() {
+                    app.ui.invoke_reveal(row, false);
+                }
+            });
             self.save_queue();
             self.measure_missing();
         }
@@ -1633,18 +1672,44 @@ impl App {
         self.show_progress();
     }
 
-    /// Looks for lyrics of the current track if it has none and that is wanted.
+    /// Looks for lyrics of the current track if that is wanted and it has none,
+    /// or none with times.
     fn find_missing_lyrics(&self) {
         use slint::Model;
         let Some(track) = self.current_track() else {
             return;
         };
-        if !self.windows.settings.get_auto_lyrics() || self.ui.get_lyrics().row_count() > 0 {
+        if !self.windows.settings.get_auto_lyrics() || self.ui.get_lyrics_synced() {
             return;
         }
-        self.ui.set_lyrics_status("Looking for lyrics…".into());
+        let plain = (self.ui.get_lyrics().row_count() > 0).then(|| {
+            let added = self.library.borrow().lyrics(&track.file).ok().flatten();
+            let embedded = || self.embedded_lyrics.borrow().clone();
+            added.or_else(embedded).unwrap_or_default()
+        });
+        if plain.is_none() {
+            self.ui.set_lyrics_status("Looking for lyrics…".into());
+        } else if !self.timed_for.borrow_mut().insert(track.file.clone()) {
+            // Once is enough for those that can be read already.
+            return;
+        }
         std::thread::spawn(move || {
             let found = Finder::new().and_then(|finder| finder.find(&track));
+            if let Some(plain) = plain {
+                // Only the times are missing, so the words have to stay.
+                if let Ok(Some(found)) = found
+                    && found.synced
+                    && lyrics::same_words(&plain, &found.text)
+                {
+                    post(move |app| {
+                        app.edit(|library| library.set_lyrics(&track.file, Some(&found.text)));
+                        if app.is_current(track.file.as_str()) {
+                            app.show_lyrics();
+                        }
+                    });
+                }
+                return;
+            }
             post(move |app| {
                 let status = match found {
                     Ok(Some(found)) => {

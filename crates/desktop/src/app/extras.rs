@@ -8,7 +8,8 @@ use crate::{autostart, update};
 
 /// The music fades away over this time before the sleep timer stops it.
 const SLEEP_FADE: Duration = Duration::from_secs(15);
-const UPDATE_INTERVAL: i64 = 24 * 60 * 60;
+/// An hour, a little less as the timer behind it may be early.
+const UPDATE_INTERVAL: i64 = 59 * 60;
 
 impl App {
     // Sleep timer
@@ -149,32 +150,55 @@ impl App {
         self.windows.settings.set_autostart(autostart::is_on());
     }
 
-    /// Asks for a new version if that is wanted and was not done today.
+    /// Asks for a new version if that is wanted and was not done lately.
     pub(super) fn check_updates(&self) {
         let now = catbox_core::plays::now();
         let checked = self.library.borrow().setting::<i64>("update_checked");
         let recently =
             matches!(checked, Ok(Some(last)) if (0..UPDATE_INTERVAL).contains(&(now - last)));
-        if !self.windows.settings.get_updates() || recently || self.release.borrow().is_some() {
-            return;
+        if self.windows.settings.get_updates() && !recently && self.release.borrow().is_none() {
+            self.ask_for_update(false);
+        }
+    }
+
+    /// `by_hand`: the user waits for an answer, whatever it is.
+    pub(super) fn ask_for_update(&self, by_hand: bool) {
+        if by_hand {
+            self.windows.settings.set_checking(true);
+            self.windows
+                .settings
+                .set_update_status("Asking GitHub…".into());
         }
         std::thread::spawn(move || {
-            // Being offline is not worth a message; it is tried again later.
-            if let Ok(release) = update::check() {
-                post(move |app| {
-                    // One that is waiting should be there after a restart too.
-                    let Some(release) = release else {
-                        app.remember("update_checked", &now);
-                        return;
-                    };
-                    let version = release.version.as_str();
-                    app.ui.set_update(version.into());
-                    app.ui
-                        .set_notice(format!("Version {version} is out, see the menu").into());
-                    *app.release.borrow_mut() = Some(release);
-                });
-            }
+            let answer = update::check();
+            post(move |app| app.on_update_answer(answer, by_hand));
         });
+    }
+
+    fn on_update_answer(&self, answer: anyhow::Result<Option<Release>>, by_hand: bool) {
+        let status = match answer {
+            // One that is waiting should be there after a restart too.
+            Ok(Some(release)) => {
+                let version = release.version.clone();
+                *self.release.borrow_mut() = Some(release);
+                self.ui.set_update(version.as_str().into());
+                self.windows.settings.set_update(version.as_str().into());
+                if !by_hand {
+                    let notice = format!("Version {version} is out, see the menu");
+                    self.ui.set_notice(notice.into());
+                }
+                format!("Version {version} is out")
+            }
+            Ok(None) => {
+                self.remember("update_checked", &catbox_core::plays::now());
+                "You have the latest version".into()
+            }
+            // Being offline is not worth a message; it is tried again later.
+            Err(_) if !by_hand => return,
+            Err(error) => format!("Cannot check: {error}"),
+        };
+        self.windows.settings.set_checking(false);
+        self.windows.settings.set_update_status(status.into());
     }
 
     pub(super) fn install_update(&self) {

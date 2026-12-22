@@ -1,5 +1,6 @@
 //! Song lyrics: making sense of the text and finding it online.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use reqwest::StatusCode;
@@ -12,6 +13,24 @@ use crate::{Error, Result, Track};
 const SERVICE: &str = "https://lrclib.net/api/search";
 /// How far a recording may differ in length and still count as the same.
 const SAME_LENGTH_S: f64 = 3.0;
+/// The same for lyrics with timestamps if there are no closer ones. Most often
+/// only the silence at the end differs.
+const NEARLY_SAME_LENGTH_S: f64 = 8.0;
+/// Another version of a song has other words, or the same at other times.
+const VERSIONS: [&str; 12] = [
+    "remix",
+    "live",
+    "acoustic",
+    "instrumental",
+    "karaoke",
+    "cover",
+    "slowed",
+    "sped",
+    "nightcore",
+    "demo",
+    "edit",
+    "mix",
+];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Line {
@@ -178,12 +197,29 @@ impl Finder {
     }
 
     /// Lyrics of this very recording, or nothing rather than a wrong guess.
+    /// Those with timestamps are looked for in more than one way.
     pub fn find(&self, track: &Track) -> Result<Option<Found>> {
         let Some(artist) = track.artist.as_deref() else {
             return Ok(None);
         };
-        let found = self.ask(&[("track_name", &track.title), ("artist_name", artist)])?;
-        Ok(best(found, track.duration_ms as f64 / 1000.0))
+        let seconds = track.duration_ms as f64 / 1000.0;
+        let mut found = self.ask(&[("track_name", &track.title), ("artist_name", artist)])?;
+        let first = best(&found, seconds);
+        if first.as_ref().is_some_and(|f| f.synced) {
+            return Ok(first);
+        }
+        // Artists are often written in another way, or guests are left out.
+        let query = format!(
+            "{} {}",
+            bare(&track.title),
+            track.main_artist().unwrap_or(artist)
+        );
+        match self.search(&query) {
+            Ok(more) => found.extend(more.into_iter().filter(|f| is_of(f, track))),
+            Err(error) if first.is_none() => return Err(error),
+            Err(_) => {}
+        }
+        Ok(best(&found, seconds))
     }
 
     fn ask(&self, parameters: &[(&str, &str)]) -> Result<Vec<Found>> {
@@ -208,12 +244,57 @@ impl Finder {
 
 /// Of the recordings of the right length, one with timestamps if possible,
 /// then the closest.
-fn best(found: Vec<Found>, seconds: f64) -> Option<Found> {
+fn best(found: &[Found], seconds: f64) -> Option<Found> {
     let off = |f: &Found| (f.seconds - seconds).abs();
-    found
-        .into_iter()
-        .filter(|f| off(f) <= SAME_LENGTH_S)
-        .min_by(|a, b| b.synced.cmp(&a.synced).then(off(a).total_cmp(&off(b))))
+    let rank = |f: &Found| match f.synced {
+        true if off(f) <= SAME_LENGTH_S => Some(0),
+        true if off(f) <= NEARLY_SAME_LENGTH_S => Some(1),
+        false if off(f) <= SAME_LENGTH_S => Some(2),
+        _ => None,
+    };
+    let fitting = found.iter().filter_map(|f| Some((rank(f)?, f)));
+    let best = fitting.min_by(|(a, f), (b, g)| a.cmp(b).then(off(f).total_cmp(&off(g))));
+    best.map(|(_, f)| f.clone())
+}
+
+fn words(text: &str) -> HashSet<String> {
+    let words = text.split(|c: char| !c.is_alphanumeric());
+    let words = words.filter(|word| !word.is_empty());
+    words.map(str::to_lowercase).collect()
+}
+
+/// A title without what is in brackets, such as guests or "Official Video".
+fn bare(title: &str) -> &str {
+    let end = title.find(['(', '[']).unwrap_or(title.len());
+    let start = title[..end].trim();
+    if start.is_empty() { title } else { start }
+}
+
+/// Whether a free search has found the song that was meant.
+fn is_of(found: &Found, track: &Track) -> bool {
+    let (title, all) = (words(&found.title), words(&track.title));
+    let named = title.union(&words(&found.artist)).cloned().collect();
+    let artist = words(track.main_artist().unwrap_or_default());
+    // Both ways, or "Song" would be "Song of Another".
+    let known: HashSet<_> = track.artists().into_iter().flat_map(words).collect();
+    let version = |word: &str| title.contains(word) != all.contains(word);
+    words(bare(&track.title)).is_subset(&named)
+        && artist.is_subset(&named)
+        && words(bare(&found.title))
+            .iter()
+            .all(|w| all.contains(w) || known.contains(w))
+        && !VERSIONS.iter().any(|word| version(word))
+}
+
+/// Whether two texts are the lyrics of one song, maybe with small differences.
+pub fn same_words(a: &str, b: &str) -> bool {
+    let words = |text| -> HashSet<String> {
+        let lines = parse(text);
+        lines.iter().flat_map(|line| words(&line.text)).collect()
+    };
+    let (a, b) = (words(a), words(b));
+    let common = a.intersection(&b).count();
+    common > 0 && common * 10 >= a.len().max(b.len()) * 6
 }
 
 #[cfg(test)]
@@ -261,7 +342,47 @@ mod tests {
         let answers: Vec<Answer> = serde_json::from_str(json).unwrap();
         let found: Vec<_> = answers.into_iter().filter_map(Answer::into_found).collect();
         assert_eq!(found.len(), 3);
-        assert_eq!(best(found.clone(), 200.0).unwrap().title, "synced");
-        assert_eq!(best(found, 100.0), None);
+        assert_eq!(best(&found, 200.0).unwrap().title, "synced");
+        assert_eq!(best(&found, 100.0), None);
+        // A little off, but with times.
+        assert_eq!(best(&found[..2], 200.0).unwrap().title, "plain");
+        assert_eq!(best(&found[..2], 295.0).unwrap().title, "far");
+        assert_eq!(best(&found[1..], 196.0).unwrap().title, "synced");
+    }
+
+    #[test]
+    fn a_free_search_does_not_bring_another_song() {
+        let track: Track = serde_json::from_value(serde_json::json!({
+            "file": "a.mp3", "sha256": "", "title": "Sunny Day (feat. C)", "artist": "The A, B",
+        }))
+        .unwrap();
+        let fits = |title: &str, artist: &str| {
+            let found = Found {
+                title: title.into(),
+                artist: artist.into(),
+                album: String::new(),
+                seconds: 1.0,
+                synced: true,
+                text: String::new(),
+            };
+            is_of(&found, &track)
+        };
+        assert!(fits("Sunny Day", "The A & B"));
+        assert!(fits("The A, B - Sunny Day (Official Video)", "Uploader"));
+        assert!(!fits("Sunny Day (Remix)", "The A"));
+        assert!(!fits("Sunny Day", "Somebody"));
+        assert!(!fits("Sunny Day Blues", "The A"));
+        assert!(!fits("Sunny", "The A"));
+    }
+
+    #[test]
+    fn the_same_words_are_recognized() {
+        let plain = "One two three\nfour, five";
+        assert!(same_words(
+            plain,
+            "[00:01.00]one two three\n[00:02.00]four five six"
+        ));
+        assert!(!same_words(plain, "[00:01.00]something else one"));
+        assert!(!same_words("", ""));
     }
 }

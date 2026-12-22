@@ -402,6 +402,8 @@ export component AppWindow inherits Window {
     callback join-library(string);
     callback show-pairing();
     callback toggle-panel();
+    // Goes to the track that plays, in the list on screen or in all music.
+    callback find-now();
     // Opens the search for a track's lyrics.
     callback find-lyrics(string);
     callback seek-to-line(int);
@@ -443,6 +445,50 @@ export component AppWindow inherits Window {
             }
         }
     }
+    // The list glides to the track that plays, unless someone is looking for
+    // something in it.
+    property <bool> gliding;
+    property <length> glide-to;
+    // Where the list was put last; if it is elsewhere, someone has moved it.
+    property <length> glide-at;
+    property <bool> browsing;
+    property <int> browsed-ago;
+    public function reveal(row: int, by-hand: bool) {
+        if (has-tiles || drop-row >= 0 || (browsing && !by-hand)) {
+            return;
+        }
+        if (by-hand || row * Theme.row < -list.content-y || (row + 1) * Theme.row > list.visible-height - list.content-y) {
+            // In the middle, to show what comes before and after.
+            glide-to = clamp((list.visible-height - Theme.row) / 2 - row * Theme.row, min(0px, list.visible-height - tracks.length * Theme.row), 0px);
+            glide-at = list.content-y;
+            browsing = false;
+            gliding = true;
+        }
+    }
+    Timer {
+        interval: 16ms;
+        running: root.gliding;
+        triggered => {
+            if (abs(list.content-y - root.glide-at) > 1px) {
+                root.gliding = false;
+            } else if (abs(root.glide-to - list.content-y) < 1px) {
+                root.glide-at = root.glide-to;
+                list.content-y = root.glide-to;
+                root.gliding = false;
+            } else {
+                root.glide-at = list.content-y + (root.glide-to - list.content-y) * 0.2;
+                list.content-y = root.glide-at;
+            }
+        }
+    }
+    Timer {
+        interval: 1s;
+        running: root.browsing;
+        triggered => {
+            root.browsed-ago += 1;
+            if (root.browsed-ago >= 10) { root.browsing = false; }
+        }
+    }
     public function toggle-search() {
         if (searching) { close-search(); } else { searching = true; }
     }
@@ -460,7 +506,7 @@ export component AppWindow inherits Window {
     init => {
         Theme.accent = shown-accent;
     }
-    function close-search() {
+    public function close-search() {
         searching = false;
         if (query != "") {
             query = "";
@@ -720,6 +766,12 @@ export component AppWindow inherits Window {
                     }
                     list := ListView {
                         visible: !root.has-tiles;
+                        changed content-y => {
+                            if (abs(self.content-y - root.glide-at) > 1px) {
+                                root.browsing = true;
+                                root.browsed-ago = 0;
+                            }
+                        }
 
                         for track[i] in root.tracks: Rectangle {
                             height: Theme.row;
@@ -838,7 +890,10 @@ export component AppWindow inherits Window {
                         }
                         TouchArea {
                             mouse-cursor: pointer;
-                            clicked => { root.toggle-panel(); }
+                            accessible-role: button;
+                            accessible-label: "Show in the list";
+                            accessible-action-default => { root.find-now(); }
+                            clicked => { root.find-now(); }
                         }
                     }
                     if root.words-fit: VerticalLayout {

@@ -167,6 +167,12 @@ export component SettingsWindow inherits ToolWindow {
     callback toggle-autostart();
     callback toggle-discord();
     callback toggle-updates();
+    // What came of the last check, and the new version if there is one.
+    in property <string> update-status;
+    in property <string> update;
+    in property <bool> checking;
+    callback check-updates();
+    callback install-update();
     Setting {
         text: "Keep playing when closed";
         note: "The player stays near the clock.";
@@ -193,10 +199,26 @@ export component SettingsWindow inherits ToolWindow {
         toggled => { root.toggle-discord(); }
     }
     Setting {
-        text: "Check for updates";
-        note: "Asks GitHub once a day.";
+        text: "Check for updates automatically";
+        note: "Asks GitHub every hour.";
         on: root.updates;
         toggled => { root.toggle-updates(); }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        Text {
+            text: root.update-status;
+            color: Theme.dim;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+        if root.update != "": Button { text: "Update"; primary: true; clicked => { root.install-update(); } }
+        Button {
+            text: "Check for updates";
+            enabled: !root.checking;
+            clicked => { root.check-updates(); }
+        }
     }
     Rectangle { height: 1px; background: Theme.line; }
     in property <string> used;

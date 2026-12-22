@@ -93,7 +93,7 @@ No, keep them. Catbox does not promise to store files forever, and removes them 
 
 - To catbox.moe: your tracks and the encrypted library.
 - To lrclib.net: the title and artist when you search for lyrics. It does so by itself only if you turn that on.
-- To GitHub: a question once a day whether there is a new version. You can turn it off.
+- To GitHub: a question every hour whether there is a new version. You can turn it off.
 - To Discord: the current track, only if you turn that on.
 </details>
 
