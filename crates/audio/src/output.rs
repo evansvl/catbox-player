@@ -7,12 +7,16 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample, StreamConfig};
 use rtrb::{Consumer, Producer, RingBuffer};
 
+use crate::equalizer::{BANDS, Equalizer, STEP_FRAMES};
 use crate::{Error, Result};
 
 /// State shared by the handle, the engine and the device callback.
 pub(crate) struct Shared {
     paused: AtomicBool,
     gain: AtomicU32,
+    /// Gains of the equalizer in dB, and the factor that makes room for them.
+    bands: [AtomicU32; BANDS],
+    headroom: AtomicU32,
     /// Frames taken out of the ring so far, heard or discarded.
     pub consumed: AtomicU64,
     /// Frames before this one are thrown away unheard.
@@ -25,6 +29,8 @@ impl Default for Shared {
         Self {
             paused: AtomicBool::new(false),
             gain: AtomicU32::new(1f32.to_bits()),
+            bands: Default::default(),
+            headroom: AtomicU32::new(1f32.to_bits()),
             consumed: AtomicU64::new(0),
             discard_until: AtomicU64::new(0),
             device_lost: AtomicBool::new(false),
@@ -45,8 +51,20 @@ impl Shared {
         self.gain.store(gain.to_bits(), Ordering::Relaxed);
     }
 
+    pub fn set_bands(&self, gains: &[f32; BANDS], headroom: f32) {
+        for (band, gain) in self.bands.iter().zip(gains) {
+            band.store(gain.to_bits(), Ordering::Relaxed);
+        }
+        self.headroom.store(headroom.to_bits(), Ordering::Relaxed);
+    }
+
+    fn band(&self, index: usize) -> f32 {
+        f32::from_bits(self.bands[index].load(Ordering::Relaxed))
+    }
+
     fn gain(&self) -> f32 {
-        f32::from_bits(self.gain.load(Ordering::Relaxed))
+        let headroom = f32::from_bits(self.headroom.load(Ordering::Relaxed));
+        f32::from_bits(self.gain.load(Ordering::Relaxed)) * headroom
     }
 }
 
@@ -96,6 +114,7 @@ pub(crate) struct Renderer {
     /// Follows the target gain gradually, to avoid clicks.
     gain: f32,
     step: f32,
+    equalizer: Equalizer,
 }
 
 impl Renderer {
@@ -106,6 +125,7 @@ impl Renderer {
             gain: 0.0,
             // Full scale in 10 ms.
             step: 100.0 / rate as f32,
+            equalizer: Equalizer::new(rate),
         }
     }
 
@@ -120,6 +140,9 @@ impl Renderer {
         let paused = self.shared.is_paused();
         let mut taken = 0;
         for i in 0..frames {
+            if i % STEP_FRAMES == 0 {
+                self.equalizer.follow(|band| self.shared.band(band));
+            }
             // Keep playing through the fade out, then hold the position.
             if paused && self.gain == 0.0 {
                 write(i, [0.0; 2]);
@@ -131,10 +154,9 @@ impl Renderer {
                 Ok(chunk) => {
                     let mut samples = chunk.into_iter();
                     taken += 1;
-                    [
-                        samples.next().unwrap_or(0.0) * self.gain,
-                        samples.next().unwrap_or(0.0) * self.gain,
-                    ]
+                    let left = samples.next().unwrap_or(0.0);
+                    let right = samples.next().unwrap_or(0.0);
+                    self.equalizer.process([left, right]).map(|s| s * self.gain)
                 }
                 Err(_) => [0.0; 2],
             };

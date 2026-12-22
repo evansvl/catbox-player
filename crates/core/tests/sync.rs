@@ -132,6 +132,25 @@ fn lyrics_travel_with_the_library() {
 }
 
 #[test]
+fn a_track_is_measured_once_for_all_devices() {
+    let server = FakeCatbox::start(HASH);
+    let (mut a, mut b, account) = pair(&server);
+    let file = a.upload(1).file;
+    let loudness = catbox_core::Loudness {
+        gain: -7.5,
+        peak: Some(0.98),
+        album_gain: None,
+        album_peak: None,
+    };
+    a.library.set_loudness(&file, &loudness).unwrap();
+    a.sync(&account);
+    b.sync(&account);
+    assert_eq!(b.library.loudness().unwrap().get(&file), Some(&loudness));
+    b.library.remove_track(&file).unwrap();
+    assert!(b.library.loudness().unwrap().is_empty());
+}
+
+#[test]
 fn simultaneous_edits_both_survive() {
     let server = FakeCatbox::start(HASH);
     let (mut a, mut b, account) = pair(&server);

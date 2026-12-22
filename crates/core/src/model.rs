@@ -58,6 +58,21 @@ impl From<FileName> for String {
     }
 }
 
+/// How loud a track is, in the terms of ReplayGain.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Loudness {
+    /// What to change the volume by, in dB, to bring it to -18 LUFS.
+    pub gain: f32,
+    /// Largest sample; 1.0 is full scale.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peak: Option<f32>,
+    /// The same for the whole album, if the tags tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album_gain: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album_peak: Option<f32>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Track {
     /// Also the track's id in likes and playlists.

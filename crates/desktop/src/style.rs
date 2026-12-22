@@ -72,6 +72,7 @@ pub enum Action {
     Search,
     Lyrics,
     Customize,
+    Sound,
     Sync,
     AllMusic,
     Liked,
@@ -81,7 +82,7 @@ pub enum Action {
     Close,
 }
 
-const ACTIONS: [(&str, Action); 20] = [
+const ACTIONS: [(&str, Action); 21] = [
     ("play-pause", Action::PlayPause),
     ("next", Action::Next),
     ("previous", Action::Previous),
@@ -95,6 +96,7 @@ const ACTIONS: [(&str, Action); 20] = [
     ("search", Action::Search),
     ("lyrics", Action::Lyrics),
     ("customize", Action::Customize),
+    ("sound", Action::Sound),
     ("sync", Action::Sync),
     ("all-music", Action::AllMusic),
     ("liked", Action::Liked),
@@ -115,6 +117,7 @@ bind = CTRL, down, volume-down
 bind = CTRL, F, search
 bind = CTRL, L, lyrics
 bind = CTRL, comma, customize
+bind = CTRL, E, sound
 ";
 
 /// Keys that have names; the rest are written as the character they type.

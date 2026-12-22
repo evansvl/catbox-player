@@ -11,6 +11,8 @@ use crate::{Event, Item, Result};
 /// How often the engine tops up the buffer and looks at the clock.
 const TICK: Duration = Duration::from_millis(30);
 const DEVICE_RETRY: Duration = Duration::from_secs(1);
+/// How far the level of an item moves per frame when it is changed.
+const LEVEL_STEP: f32 = 1.0 / 4800.0;
 
 pub(crate) enum Command {
     Play(Item, Duration),
@@ -51,6 +53,8 @@ struct Mixer {
     announced: Option<u64>,
     active: bool,
     block: Vec<f32>,
+    /// What `block` was last multiplied by.
+    level: f32,
 }
 
 impl Engine {
@@ -161,6 +165,7 @@ impl Engine {
 
     fn start(&mut self, item: Item, from: Duration) {
         self.reset();
+        self.mixer.level = item.level.get();
         self.mixer.active = true;
         self.mixer.queued.push(item.clone());
         self.clock.lock().marks.push_back(Mark {
@@ -263,6 +268,7 @@ impl Engine {
         let m = &mut self.mixer;
         let result = decoder.next(&mut m.block).and_then(|more| {
             if more {
+                m.scale(item.level.get());
                 m.convert(decoder.rate(), rate)?;
             }
             Ok(more)
@@ -300,6 +306,7 @@ impl Engine {
                     offset: Duration::ZERO,
                 });
                 m.queued.push(item.clone());
+                m.level = item.level.get();
                 m.decoder = Some((item, decoder));
             }
             Err(error) => self.fail(&item, &error),
@@ -358,6 +365,18 @@ fn open(item: &Item, from: Duration) -> Result<Decoder> {
 }
 
 impl Mixer {
+    /// Brings `block` to the level of its item.
+    fn scale(&mut self, target: f32) {
+        if self.level == 1.0 && target == 1.0 {
+            return;
+        }
+        for frame in self.block.as_chunks_mut::<2>().0 {
+            self.level += (target - self.level).clamp(-LEVEL_STEP, LEVEL_STEP);
+            frame[0] *= self.level;
+            frame[1] *= self.level;
+        }
+    }
+
     /// Resamples `block` into `ready`.
     fn convert(&mut self, from: u32, to: u32) -> Result<()> {
         if self.resampler.as_ref().is_some_and(|r| r.from() != from) {
@@ -571,6 +590,52 @@ mod tests {
         rig.listen(12000);
         assert_eq!(rig.position_ms(), 200);
         assert_eq!(rig.events(), [Event::Started(1), Event::Started(2)]);
+    }
+
+    #[test]
+    fn each_item_has_its_own_level() {
+        let peak = |samples: &[f32]| samples.iter().fold(0f32, |a, s| a.max(s.abs()));
+        let full = 16000.0 / 32768.0;
+        let mut rig = Rig::new();
+        let quiet = crate::Level::new(0.5);
+        let one = item(1, "wav", tone(48000, 0..48000)).with_level(quiet.clone());
+        rig.engine.handle(Command::Play(one, Duration::ZERO));
+        rig.engine.handle(Command::SetNext(Some(item(
+            2,
+            "wav",
+            tone(48000, 0..96000),
+        ))));
+        let heard = rig.listen(48000 + 9600);
+        assert!((peak(&heard[4800..47000]) - full * 0.5).abs() < 0.001);
+        assert!((peak(&heard[48500..]) - full).abs() < 0.001);
+
+        // Changed on the way, it moves without a jump.
+        let slow = item(3, "wav", tone(48000, 0..480_000)).with_level(quiet.clone());
+        rig.engine.handle(Command::Play(slow, Duration::ZERO));
+        rig.listen(9600);
+        quiet.set(0.1);
+        let heard = rig.listen(96000);
+        assert!(roughness(&heard) < 0.001);
+        assert!((peak(&heard[90000..]) - full * 0.1).abs() < 0.001);
+    }
+
+    #[test]
+    fn the_equalizer_is_heard_at_once_and_cannot_clip() {
+        let mut rig = Rig::new();
+        rig.engine.handle(Command::Play(
+            item(1, "wav", tone(48000, 0..480_000)),
+            Duration::ZERO,
+        ));
+        rig.listen(9600);
+        let mut gains = [0.0; crate::BANDS];
+        gains[8] = 12.0;
+        let headroom = crate::equalizer::headroom(&gains);
+        rig.engine.shared.set_bands(&gains, headroom);
+        // The tone is far below the band, so only the room made is heard.
+        let heard = rig.listen(9600);
+        let peak = heard[4800..].iter().fold(0f32, |a, s| a.max(s.abs()));
+        let expected = 16000.0 / 32768.0 * headroom;
+        assert!((peak - expected).abs() < 0.005, "{peak}, not {expected}");
     }
 
     #[test]

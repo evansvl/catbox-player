@@ -1,0 +1,203 @@
+import { ComboBox } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Bar } from "widgets.slint";
+
+component Choice {
+    in property <string> text;
+    in property <bool> selected;
+    callback clicked <=> area.clicked;
+    height: 30px;
+    min-width: 0;
+    preferred-width: 0;
+    horizontal-stretch: 1;
+    accessible-role: radio-button;
+    accessible-label: text;
+    accessible-checkable: true;
+    accessible-checked: selected;
+    accessible-action-default => { area.clicked(); }
+    Rectangle {
+        border-radius: 6px;
+        background: root.selected ? Theme.accent : area.has-hover ? Theme.line : Theme.raised;
+        animate background { duration: Theme.fade; }
+    }
+    Text {
+        text: root.text;
+        color: root.selected ? Theme.popup : Theme.text;
+        font-weight: root.selected ? 600 : 400;
+    }
+    area := TouchArea { mouse-cursor: pointer; }
+}
+
+component Toggle {
+    in property <string> label;
+    in property <bool> on;
+    callback toggled();
+    width: 38px;
+    accessible-role: switch;
+    accessible-label: label;
+    accessible-checkable: true;
+    accessible-checked: on;
+    accessible-action-default => { root.toggled(); }
+    Rectangle {
+        height: 20px;
+        border-radius: 10px;
+        background: root.on ? Theme.accent : Theme.raised;
+        animate background { duration: Theme.fade; }
+        Rectangle {
+            x: root.on ? parent.width - self.width - 3px : 3px;
+            width: 14px;
+            height: 14px;
+            border-radius: 7px;
+            background: root.on ? Theme.popup : Theme.dim;
+            animate x { duration: Theme.fade; }
+        }
+    }
+    TouchArea { mouse-cursor: pointer; clicked => { root.toggled(); } }
+}
+
+// One band of the equalizer. A double click sets it back to zero.
+component Band {
+    in property <string> name;
+    // In dB.
+    in property <float> value;
+    in property <bool> enabled;
+    in property <float> limit: 12;
+    callback changed(float);
+    min-width: 0;
+    preferred-width: 0;
+    property <length> travel: track.height - knob.height;
+    accessible-role: slider;
+    accessible-label: name + " Hz";
+    accessible-value: value;
+    accessible-value-minimum: -limit;
+    accessible-value-maximum: limit;
+    accessible-value-step: 0.5;
+    accessible-action-increment => { root.changed(min(root.value + 0.5, root.limit)); }
+    accessible-action-decrement => { root.changed(max(root.value - 0.5, -root.limit)); }
+    accessible-action-set-value(text) => {
+        if (text.is-float()) { root.changed(clamp(text.to-float(), -root.limit, root.limit)); }
+    }
+
+    VerticalLayout {
+        spacing: 4px;
+        Text {
+            text: (root.value > 0 ? "+" : "") + root.value;
+            color: root.enabled && root.value != 0 ? Theme.text : Theme.faint;
+            font-size: 10px;
+            horizontal-alignment: center;
+        }
+        track := Rectangle {
+            height: 130px;
+            Rectangle {
+                width: 4px;
+                border-radius: 2px;
+                background: Theme.raised;
+            }
+            // From zero to the knob.
+            Rectangle {
+                width: 4px;
+                y: min(parent.height / 2, knob.y + knob.height / 2);
+                height: abs(root.value / root.limit) * root.travel / 2;
+                background: root.enabled ? Theme.accent : Theme.faint;
+            }
+            knob := Rectangle {
+                width: 14px;
+                height: 14px;
+                border-radius: 7px;
+                y: (1 - root.value / root.limit) * root.travel / 2;
+                background: root.enabled ? Theme.text : Theme.faint;
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                function take() {
+                    // In halves of a dB.
+                    root.changed(round(clamp(1 - 2 * (self.mouse-y - knob.height / 2) / root.travel, -1, 1) * root.limit * 2) / 2);
+                }
+                pointer-event(event) => {
+                    if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) { self.take(); }
+                }
+                moved => { self.take(); }
+                double-clicked => { root.changed(0); }
+            }
+        }
+        Text {
+            text: root.name;
+            color: Theme.dim;
+            font-size: 10px;
+            horizontal-alignment: center;
+        }
+    }
+}
+
+export component SoundSettings inherits VerticalLayout {
+    // 0 off, 1 by track, 2 by album.
+    in property <int> leveling;
+    // In dB.
+    in property <float> preamp;
+    in property <bool> equalizer;
+    in property <[float]> bands;
+    in property <[string]> presets;
+    in-out property <int> preset;
+    callback set-leveling(int);
+    callback set-preamp(float);
+    callback set-equalizer(bool);
+    callback set-band(int, float);
+    callback choose-preset(int);
+    property <[string]> names: ["31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"];
+
+    spacing: 12px;
+    Text { text: "Same loudness"; color: Theme.text; font-weight: 600; }
+    HorizontalLayout {
+        spacing: 6px;
+        Choice { text: "Off"; selected: root.leveling == 0; clicked => { root.set-leveling(0); } }
+        Choice { text: "By track"; selected: root.leveling == 1; clicked => { root.set-leveling(1); } }
+        Choice { text: "By album"; selected: root.leveling == 2; clicked => { root.set-leveling(2); } }
+    }
+    HorizontalLayout {
+        spacing: 12px;
+        opacity: root.leveling == 0 ? 0.45 : 1;
+        Text { text: "Louder or quieter"; color: Theme.dim; vertical-alignment: center; }
+        Bar {
+            label: "Louder or quieter";
+            enabled: root.leveling != 0;
+            horizontal-stretch: 1;
+            live: true;
+            value: root.preamp / 24 + 0.5;
+            changed(value) => { root.set-preamp(round((value - 0.5) * 48) / 2); }
+        }
+        Text {
+            text: (root.preamp > 0 ? "+" : "") + root.preamp + " dB";
+            color: Theme.dim;
+            width: 54px;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+    }
+    Rectangle { height: 1px; background: Theme.line; }
+    HorizontalLayout {
+        spacing: 12px;
+        Text { text: "Equalizer"; color: Theme.text; font-weight: 600; vertical-alignment: center; }
+        Toggle {
+            label: "Equalizer";
+            on: root.equalizer;
+            toggled => { root.set-equalizer(!root.equalizer); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        ComboBox {
+            width: 160px;
+            accessible-label: "Preset";
+            model: root.presets;
+            current-index <=> root.preset;
+            selected => { root.choose-preset(self.current-index); }
+        }
+    }
+    HorizontalLayout {
+        for value[i] in root.bands: Band {
+            horizontal-stretch: 1;
+            name: root.names[i];
+            value: value;
+            enabled: root.equalizer;
+            changed(value) => { root.set-band(i, value); }
+        }
+    }
+}

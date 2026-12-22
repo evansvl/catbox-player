@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 cpal = "0.18"
+ebur128 = "0.1"
 rtrb = "0.4"
 rubato = "5"
 symphonia = { version = "0.6", features = ["aac", "aiff", "isomp4", "mp3"] }

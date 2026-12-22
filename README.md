@@ -27,8 +27,10 @@ On first launch, enter your `userhash` to create a library, or a code from anoth
 - Your changes are sent automatically after a few seconds; changes from other devices are checked every 10 minutes.
 - Lyrics are shown beside the track list, and the line being sung is lit if the times are known. They come from the music file, from a `.lrc` file next to it at upload, or from a search on [lrclib.net](https://lrclib.net). Lyrics you pick are synced with the library.
 - Searching for lyrics sends lrclib.net the words you search for. The player does so by itself, for tracks without lyrics, only if you turn on "Find missing lyrics automatically".
+- Tracks can play equally loud, one by one or album by album ("Sound…" in the menu). ReplayGain tags are used if there are any; other tracks are measured once they are on disk, and the result is synced with the library. The files themselves are not changed.
+- A ten-band equalizer with presets is in the same window. It lowers the overall volume as much as needed for boosted bands not to clip.
 - The queue and the position in the track are still there after a restart.
-- Keys: Space to pause, ←/→ to seek, Ctrl+←/→ for previous and next, Ctrl+↑/↓ for volume, Ctrl+F to search, Ctrl+L for lyrics, Ctrl+, to customize, arrows and Enter to select and play. Media keys work too.
+- Keys: Space to pause, ←/→ to seek, Ctrl+←/→ for previous and next, Ctrl+↑/↓ for volume, Ctrl+F to search, Ctrl+L for lyrics, Ctrl+E for sound, Ctrl+, to customize, arrows and Enter to select and play. Media keys work too.
 
 ### Looks
 

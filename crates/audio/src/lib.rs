@@ -7,14 +7,18 @@
 
 mod decode;
 mod engine;
+mod equalizer;
+mod loudness;
 mod output;
 mod resample;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
+pub use equalizer::{BANDS, FREQUENCIES, MAX_BAND_GAIN};
+pub use loudness::{Loudness, measure};
 pub use symphonia::core::io::MediaSource;
 
 use engine::{Command, Engine};
@@ -34,11 +38,32 @@ pub enum Error {
     NoDevice,
     #[error("resampling: {0}")]
     Resample(String),
+    #[error("measuring loudness: {0}")]
+    Loudness(String),
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 type Opener = dyn Fn(Arc<AtomicBool>) -> std::io::Result<Box<dyn MediaSource>> + Send + Sync;
+
+/// A factor for the samples of an item, which can be changed while it plays.
+/// That is heard within a second, once the buffer has played.
+#[derive(Clone)]
+pub struct Level(Arc<AtomicU32>);
+
+impl Level {
+    pub fn new(factor: f32) -> Self {
+        Self(Arc::new(AtomicU32::new(factor.to_bits())))
+    }
+
+    pub fn set(&self, factor: f32) {
+        self.0.store(factor.to_bits(), Ordering::Relaxed);
+    }
+
+    fn get(&self) -> f32 {
+        f32::from_bits(self.0.load(Ordering::Relaxed))
+    }
+}
 
 /// Something to play.
 #[derive(Clone)]
@@ -48,6 +73,7 @@ pub struct Item {
     pub id: u64,
     extension: String,
     open: Arc<Opener>,
+    level: Level,
     cancel: Arc<AtomicBool>,
 }
 
@@ -63,8 +89,13 @@ impl Item {
             id,
             extension: extension.into(),
             open: Arc::new(open),
+            level: Level::new(1.0),
             cancel: Arc::default(),
         }
+    }
+
+    pub fn with_level(self, level: Level) -> Self {
+        Self { level, ..self }
     }
 
     fn cancelled(&self) -> bool {
@@ -150,6 +181,13 @@ impl Player {
     /// 0.0 to 1.0, on a scale that sounds even.
     pub fn set_volume(&self, volume: f32) {
         self.shared.set_gain(volume.clamp(0.0, 1.0).powi(3));
+    }
+
+    /// Boosts or cuts each of [`FREQUENCIES`] by this many dB. The whole gets
+    /// quieter by as much as boosts could make it clip.
+    pub fn set_equalizer(&self, gains: &[f32; BANDS]) {
+        let gains = gains.map(|g| g.clamp(-MAX_BAND_GAIN, MAX_BAND_GAIN));
+        self.shared.set_bands(&gains, equalizer::headroom(&gains));
     }
 
     /// Position within the item being heard.

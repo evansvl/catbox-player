@@ -3,6 +3,7 @@ import { Icons, Theme } from "theme.slint";
 import { Bar, Card, Dialog, IconButton, Tab } from "widgets.slint";
 import { LyricLine, NowPanel } from "now.slint";
 import { LookRow, LooksPanel } from "looks.slint";
+import { SoundSettings } from "sound.slint";
 
 export { Theme }
 
@@ -32,7 +33,7 @@ export struct FoundRow {
 }
 
 export enum View { all, liked, playlist, queue }
-export enum Page { none, welcome, pair, new-playlist, rename-playlist, remove-playlist, edit-track, remove-track, lyrics, about }
+export enum Page { none, welcome, pair, new-playlist, rename-playlist, remove-playlist, edit-track, remove-track, lyrics, sound, about }
 
 component TrackLine inherits Rectangle {
     in property <TrackRow> track;
@@ -247,6 +248,13 @@ export component AppWindow inherits Window {
     in property <string> found-status;
     in property <bool> can-remove-lyrics;
 
+    in property <int> leveling;
+    in property <float> preamp;
+    in property <bool> equalizer;
+    in property <[float]> bands;
+    in property <[string]> presets;
+    in-out property <int> preset;
+
     in property <image> wallpaper;
     in property <[LookRow]> looks;
     in-out property <string> look-text;
@@ -283,6 +291,11 @@ export component AppWindow inherits Window {
 
     // Text, and the modifiers Ctrl, Shift and Alt; tells if the key is taken.
     callback key(string, bool, bool, bool) -> bool;
+    callback set-leveling(int);
+    callback set-preamp(float);
+    callback set-equalizer(bool);
+    callback set-band(int, float);
+    callback choose-preset(int);
     callback customize();
     callback look-edited(string);
     callback choose-look(int);
@@ -442,6 +455,7 @@ export component AppWindow inherits Window {
                             activated => { root.toggle-auto-lyrics(); }
                         }
                         MenuSeparator { }
+                        MenuItem { title: "Sound…"; activated => { root.page = Page.sound; } }
                         MenuItem { title: "Customize…"; activated => { root.customize(); } }
                         MenuItem { title: "Connect a device…"; activated => { root.show-pairing(); } }
                         MenuItem { title: "About"; activated => { root.page = Page.about; } }
@@ -1020,6 +1034,24 @@ export component AppWindow inherits Window {
                     }
                     AboutSlint { }
                 }
+
+            if root.page == Page.sound: Dialog {
+                title: "Sound";
+                close => { root.page = Page.none; }
+                SoundSettings {
+                    leveling: root.leveling;
+                    preamp: root.preamp;
+                    equalizer: root.equalizer;
+                    bands: root.bands;
+                    presets: root.presets;
+                    preset <=> root.preset;
+                    set-leveling(mode) => { root.set-leveling(mode); }
+                    set-preamp(value) => { root.set-preamp(value); }
+                    set-equalizer(on) => { root.set-equalizer(on); }
+                    set-band(i, value) => { root.set-band(i, value); }
+                    choose-preset(i) => { root.choose-preset(i); }
+                }
+            }
 
             if root.page == Page.lyrics: Dialog {
                 title: "Find lyrics";

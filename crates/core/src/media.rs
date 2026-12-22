@@ -7,7 +7,7 @@ use std::path::Path;
 use lofty::prelude::*;
 use sha2::{Digest, Sha256};
 
-use crate::{Error, Result};
+use crate::{Error, Loudness, Result};
 
 const AUDIO_EXTENSIONS: [&str; 9] = [
     "mp3", "flac", "ogg", "oga", "opus", "m4a", "aac", "wav", "aiff",
@@ -82,6 +82,43 @@ pub fn read_embedded(source: impl Read + Seek) -> Option<Embedded> {
     lyrics.sort_by_key(|text| crate::lyrics::parse(text).iter().all(|l| l.time.is_none()));
     let lyrics = lyrics.first().map(|text| (*text).to_owned());
     Some(Embedded { cover, lyrics })
+}
+
+/// ReplayGain tags, if there are any.
+pub fn read_loudness(source: impl Read + Seek) -> Option<Loudness> {
+    let file = lofty::probe::Probe::new(std::io::BufReader::new(source))
+        .guess_file_type()
+        .ok()?
+        .read()
+        .ok()?;
+    let number = |key: ItemKey| {
+        let text = file.tags().iter().find_map(|t| t.get_string(key))?;
+        parse_decibels(text)
+    };
+    Some(Loudness {
+        gain: number(ItemKey::ReplayGainTrackGain)?,
+        peak: number(ItemKey::ReplayGainTrackPeak),
+        album_gain: number(ItemKey::ReplayGainAlbumGain),
+        album_peak: number(ItemKey::ReplayGainAlbumPeak),
+    })
+}
+
+/// `-7.32 dB`, also without the unit.
+fn parse_decibels(text: &str) -> Option<f32> {
+    let number = text.trim().trim_end_matches(['d', 'D', 'b', 'B']).trim();
+    let number: f32 = number.replace(',', ".").parse().ok()?;
+    (number.abs() < 100.0).then_some(number)
+}
+
+#[cfg(test)]
+#[test]
+fn reads_replay_gain_numbers() {
+    assert_eq!(parse_decibels("-7.32 dB"), Some(-7.32));
+    assert_eq!(parse_decibels("+1,5"), Some(1.5));
+    assert_eq!(parse_decibels("0.988"), Some(0.988));
+    for wrong in ["", "dB", "NaN", "inf dB", "1e9"] {
+        assert_eq!(parse_decibels(wrong), None, "{wrong}");
+    }
 }
 
 /// Hex SHA-256 and size of a file.

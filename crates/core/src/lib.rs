@@ -21,5 +21,5 @@ pub use catbox::{Catbox, Endpoints};
 pub use download::{Downloader, TrackReader};
 pub use error::{Error, Result};
 pub use library::{AddOutcome, Library};
-pub use model::{FileName, Playlist, Track};
+pub use model::{FileName, Loudness, Playlist, Track};
 pub use sync::SyncReport;

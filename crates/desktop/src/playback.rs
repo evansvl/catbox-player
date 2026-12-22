@@ -2,9 +2,10 @@
 
 use std::time::Duration;
 
-use catbox_audio::{Event, Item, MediaSource, Player};
+use catbox_audio::{BANDS, Event, Item, Level, MediaSource, Player};
 use catbox_core::{Downloader, FileName, Track, TrackReader};
 
+use crate::leveling::Gains;
 use crate::queue::Queue;
 
 /// Give up after this many tracks in a row fail, for example when offline.
@@ -21,6 +22,9 @@ pub struct Playback {
     /// Handed to the engine to follow without a gap: id and queue position.
     upcoming: Option<(u64, usize)>,
     failures: u32,
+    gains: Gains,
+    /// Levels of the last few items handed to the engine.
+    levels: Vec<(FileName, Level)>,
 }
 
 /// What the interface has to react to.
@@ -44,7 +48,26 @@ impl Playback {
             resume: None,
             upcoming: None,
             failures: 0,
+            gains: Gains::default(),
+            levels: Vec::new(),
         }
+    }
+
+    /// Takes effect on what is playing too.
+    pub fn set_gains(&mut self, gains: Gains) {
+        for (file, level) in &self.levels {
+            level.set(gains.of(file));
+        }
+        self.gains = gains;
+    }
+
+    pub fn set_equalizer(&self, gains: &[f32; BANDS]) {
+        self.player.set_equalizer(gains);
+    }
+
+    /// The track that follows the current one.
+    pub fn next_track(&self) -> Option<&FileName> {
+        self.queue.at(self.upcoming?.1)
     }
 
     /// Brings back the queue of an earlier run, paused.
@@ -234,14 +257,18 @@ impl Playback {
         let track = self.queue.at(position).and_then(find)?;
         self.last_id += 1;
         let extension = track.file.extension().to_owned();
+        let level = Level::new(self.gains.of(&track.file));
+        // The engine holds two at most; a few more may be on their way.
+        self.levels.truncate(7);
+        self.levels.insert(0, (track.file.clone(), level.clone()));
         let item = Item::new(self.last_id, extension, move |cancel| {
             Ok(Box::new(Source(downloader.open(&track, cancel)?)))
         });
-        Some((self.last_id, item))
+        Some((self.last_id, item.with_level(level)))
     }
 }
 
-struct Source(TrackReader);
+pub struct Source(pub TrackReader);
 
 impl std::io::Read for Source {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {

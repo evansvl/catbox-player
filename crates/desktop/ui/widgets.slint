@@ -59,6 +59,12 @@ export component Bar {
     accessible-role: slider;
     accessible-label: label;
     accessible-value: round(shown * 100) + "%";
+    // Takes a percentage.
+    accessible-action-set-value(text) => {
+        if (root.enabled && text.is-float()) { root.changed(clamp(text.to-float() / 100, 0, 1)); }
+    }
+    accessible-action-increment => { if (root.enabled) { root.changed(min(root.value + 0.05, 1)); } }
+    accessible-action-decrement => { if (root.enabled) { root.changed(max(root.value - 0.05, 0)); } }
 
     track := Rectangle {
         height: 4px;

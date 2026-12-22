@@ -1,7 +1,8 @@
 //! Connects the interface to the library, the worker and playback. Lives on the
 //! interface thread.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -9,17 +10,18 @@ use std::sync::mpsc::Sender;
 use std::time::Duration;
 
 use anyhow::Result;
-use catbox_audio::Event;
+use catbox_audio::{BANDS, Event};
 use catbox_core::cache::Cache;
 use catbox_core::lyrics::{self, Finder, Found};
 use catbox_core::media::read_embedded;
-use catbox_core::{Account, Downloader, Endpoints, FileName, Library, Track};
+use catbox_core::{Account, Downloader, Endpoints, FileName, Library, Loudness, Track};
 use slint::{
     CloseRequestResponse, ComponentHandle, Image, LogicalSize, ModelRc, Rgba8Pixel,
     SharedPixelBuffer, Timer, VecModel,
 };
 use souvlaki::{MediaControlEvent, SeekDirection};
 
+use crate::leveling::{Gains, Measurer, Mode};
 use crate::looks::{self, Look, Looks};
 use crate::media_keys::MediaKeys;
 use crate::playback::{Change, Playback};
@@ -39,6 +41,31 @@ const LYRICS_LEAD: Duration = Duration::from_millis(200);
 const LOOK_INTERVAL: Duration = Duration::from_secs(1);
 const LOOK_SAVE_DELAY: Duration = Duration::from_millis(400);
 const SEEK_STEP: Duration = Duration::from_secs(5);
+
+/// Gains in dB from low to high. The last entry is for anything else.
+const PRESETS: [(&str, [f32; BANDS]); 9] = [
+    ("Flat", [0.0; BANDS]),
+    ("Bass", [6.0, 5.0, 4.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+    (
+        "Less bass",
+        [-6.0, -5.0, -4.0, -2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    ),
+    ("Treble", [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 4.0, 5.0, 6.0]),
+    (
+        "Voice",
+        [-3.0, -2.0, -1.0, 0.0, 2.0, 4.0, 4.0, 2.0, 0.0, -1.0],
+    ),
+    ("Rock", [4.0, 3.0, 2.0, 0.0, -1.0, -1.0, 1.0, 2.0, 3.0, 4.0]),
+    (
+        "Electronic",
+        [5.0, 4.0, 1.0, 0.0, -2.0, 1.0, 0.0, 1.0, 4.0, 5.0],
+    ),
+    (
+        "Quiet listening",
+        [6.0, 4.0, 2.0, 0.0, 0.0, 0.0, 0.0, 1.0, 3.0, 4.0],
+    ),
+    ("Custom", [f32::NAN; BANDS]),
+];
 
 thread_local! {
     static APP: RefCell<Option<Rc<App>>> = const { RefCell::new(None) };
@@ -85,6 +112,12 @@ pub struct App {
     picture: RefCell<Option<Arc<image::RgbaImage>>>,
     /// What the wallpaper on screen was made of.
     wallpaper_of: RefCell<Option<(Wallpaper, f32, Option<FileName>)>>,
+    /// Gains of the equalizer, as shown.
+    bands: Rc<VecModel<f32>>,
+    measurer: Measurer,
+    /// Tracks handed to it in this run; each is tried once.
+    measuring: RefCell<HashSet<FileName>>,
+    leveling: Cell<(Mode, f32)>,
     look_save: Timer,
     look_check: Timer,
     sync_soon: Timer,
@@ -118,6 +151,12 @@ pub fn run(dir: &Path, endpoints: Endpoints) -> Result<()> {
         style: RefCell::default(),
         picture: RefCell::default(),
         wallpaper_of: RefCell::default(),
+        bands: Rc::new(VecModel::from(vec![0.0; BANDS])),
+        measurer: Measurer::start(|file, loudness| {
+            post(move |app| app.on_measured(&file, &loudness));
+        }),
+        measuring: RefCell::default(),
+        leveling: Cell::default(),
         look_save: Timer::default(),
         look_check: Timer::default(),
         sync_soon: Timer::default(),
@@ -200,6 +239,32 @@ impl App {
         self.ui.on_key(move |text, ctrl, shift, alt| {
             let app = weak.upgrade();
             app.is_some_and(|app| app.on_key(&text, ctrl, shift, alt))
+        });
+        self.ui.set_bands(ModelRc::from(self.bands.clone()));
+        let names = PRESETS.iter().map(|(name, _)| (*name).into());
+        self.ui
+            .set_presets(ModelRc::new(names.collect::<VecModel<_>>()));
+        on!(on_set_leveling, |app, mode| {
+            app.set_leveling(mode, app.ui.get_preamp())
+        });
+        on!(on_set_preamp, |app, preamp| {
+            app.set_leveling(app.ui.get_leveling(), preamp)
+        });
+        on!(on_set_equalizer, |app, on| {
+            app.set_equalizer(on, app.band_gains())
+        });
+        on!(on_set_band, |app, band, gain| {
+            let mut gains = app.band_gains();
+            if let Some(band) = gains.get_mut(band as usize) {
+                *band = gain;
+            }
+            app.set_equalizer(true, gains);
+        });
+        on!(on_choose_preset, |app, preset| {
+            match PRESETS.get(preset as usize) {
+                Some((_, gains)) if !gains[0].is_nan() => app.set_equalizer(true, *gains),
+                _ => app.set_equalizer(true, app.band_gains()),
+            }
         });
         on!(on_customize, |app| app.act(Action::Customize));
         on!(on_look_edited, |app, text| {
@@ -411,6 +476,89 @@ impl App {
             });
     }
 
+    // Sound
+
+    fn band_gains(&self) -> [f32; BANDS] {
+        use slint::Model;
+        std::array::from_fn(|i| self.bands.row_data(i).unwrap_or_default())
+    }
+
+    fn set_equalizer(&self, on: bool, gains: [f32; BANDS]) {
+        use slint::Model;
+        for (i, gain) in gains.into_iter().enumerate() {
+            self.bands.set_row_data(i, gain);
+        }
+        let preset = PRESETS.iter().position(|(_, preset)| *preset == gains);
+        self.ui
+            .set_preset(preset.unwrap_or(PRESETS.len() - 1) as i32);
+        self.ui.set_equalizer(on);
+        let heard = if on { gains } else { [0.0; BANDS] };
+        self.playback.borrow().set_equalizer(&heard);
+        self.remember("equalizer", &(on, gains));
+    }
+
+    fn set_leveling(&self, mode: i32, preamp: f32) {
+        self.ui.set_leveling(mode);
+        self.ui.set_preamp(preamp);
+        self.leveling.set((Mode::from_number(mode), preamp));
+        self.remember("leveling", &(mode, preamp));
+        self.update_gains();
+        self.measure_missing();
+    }
+
+    fn update_gains(&self) {
+        let (mode, preamp) = self.leveling.get();
+        let library = self.library.borrow();
+        let gains = if mode == Mode::Off {
+            Gains::default()
+        } else if let (Ok(tracks), Ok(known)) = (library.tracks(), library.loudness()) {
+            Gains::new(mode, preamp, &tracks, &known)
+        } else {
+            return;
+        };
+        self.playback.borrow_mut().set_gains(gains);
+    }
+
+    /// Has tracks measured that nothing is known about: first the current and
+    /// the next one, then those that are on disk.
+    fn measure_missing(&self) {
+        let downloader = self.playback.borrow().downloader.clone();
+        let (Some(downloader), true) = (downloader, self.leveling.get().0 != Mode::Off) else {
+            return;
+        };
+        let library = self.library.borrow();
+        let (Ok(tracks), Ok(known)) = (library.tracks(), library.loudness()) else {
+            return;
+        };
+        let soon: Vec<FileName> = {
+            let playback = self.playback.borrow();
+            let next = playback.next_track().into_iter();
+            next.chain(playback.track()).cloned().collect()
+        };
+        let mut measuring = self.measuring.borrow_mut();
+        let missing = tracks.into_iter().filter(|t| !known.contains_key(&t.file));
+        let (first, rest): (Vec<_>, Vec<_>) = missing.partition(|t| soon.contains(&t.file));
+        for track in rest {
+            if self.cache.get(&track.file).is_some() && measuring.insert(track.file.clone()) {
+                self.measurer.later(track, downloader.clone());
+            }
+        }
+        for track in first {
+            if measuring.insert(track.file.clone()) {
+                self.measurer.soon(track, downloader.clone());
+            }
+        }
+    }
+
+    fn on_measured(self: &Rc<Self>, file: &FileName, loudness: &Loudness) {
+        // Fails if the track was removed meanwhile.
+        let saved = self.library.borrow_mut().set_loudness(file, loudness);
+        if saved.is_ok() {
+            self.update_gains();
+            self.sync_later();
+        }
+    }
+
     // Look and keys
 
     /// Shows a look, and its text in the editor.
@@ -571,6 +719,7 @@ impl App {
                 self.list_looks();
                 ui.invoke_toggle_customizing();
             }
+            Action::Sound => ui.set_page(Page::Sound),
             Action::Sync => self.sync_now(),
             Action::AllMusic => ui.invoke_show(View::All, "".into()),
             Action::Liked => ui.invoke_show(View::Liked, "".into()),
@@ -744,12 +893,15 @@ impl App {
                 self.ui.set_busy(false);
                 self.ui.set_page(Page::None);
                 self.restore_session();
+                self.measure_missing();
                 self.sync_now();
             }
             Update::Account(None) => self.ui.set_page(Page::Welcome),
             Update::LibraryChanged => {
                 self.reload();
                 self.show_lyrics();
+                self.update_gains();
+                self.measure_missing();
             }
             Update::NeedsSync => self.sync_later(),
             Update::Status(text) => {
@@ -945,6 +1097,7 @@ impl App {
             *self.cover_of.borrow_mut() = file;
             self.show_lyrics();
             self.save_queue();
+            self.measure_missing();
         }
         keys.show_state(track.is_none(), playing, position);
     }
@@ -1182,6 +1335,14 @@ impl App {
         let shuffle = library.setting("shuffle").ok().flatten().unwrap_or(false);
         let repeat: u8 = library.setting("repeat").ok().flatten().unwrap_or(0);
         self.ui.set_volume(volume);
+        let equalizer = library.setting("equalizer").ok().flatten();
+        let leveling = library.setting("leveling").ok().flatten();
+        drop(library);
+        if let Some((on, gains)) = equalizer {
+            self.set_equalizer(on, gains);
+        }
+        let (mode, preamp) = leveling.unwrap_or_default();
+        self.set_leveling(mode, preamp);
         let mut playback = self.playback.borrow_mut();
         playback.set_volume(volume);
         playback.queue.set_shuffle(shuffle);

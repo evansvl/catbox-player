@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -7,9 +7,9 @@ use crate::account::{Account, Userhash};
 use crate::cache::Cache;
 use crate::crypto::Cipher;
 use crate::media::{Tags, audio_extension, hash_file, read_tags};
-use crate::store::{LIKE, LYRICS, PLAYLIST, Store, TRACK, random_id};
+use crate::store::{LIKE, LOUDNESS, LYRICS, PLAYLIST, Store, TRACK, random_id};
 use crate::sync::{self, AlbumStorage, SyncReport};
-use crate::{Catbox, Error, FileName, Playlist, Result, Track};
+use crate::{Catbox, Error, FileName, Loudness, Playlist, Result, Track};
 
 /// Longer files are not lyrics.
 const MAX_LYRICS: u64 = 256 * 1024;
@@ -187,6 +187,7 @@ impl Library {
         self.store.put(TRACK, file.as_str(), None::<&Track>)?;
         self.store
             .put(LYRICS, file.as_str(), None::<&str>.as_ref())?;
+        self.store.put(LOUDNESS, file.as_str(), None::<&Loudness>)?;
         self.set_liked_record(file, false)
     }
 
@@ -201,6 +202,22 @@ impl Library {
     pub fn set_lyrics(&mut self, file: &FileName, lyrics: Option<&str>) -> Result<()> {
         self.require(file)?;
         self.store.put(LYRICS, file.as_str(), lyrics.as_ref())
+    }
+
+    /// What is known about how loud tracks are.
+    pub fn loudness(&self) -> Result<HashMap<FileName, Loudness>> {
+        let records = self.store.all(LOUDNESS)?;
+        let known = records.iter().filter_map(|(id, json)| {
+            let loudness = serde_json::from_str(json).ok()?;
+            Some((id.parse().ok()?, loudness))
+        });
+        Ok(known.collect())
+    }
+
+    /// Goes to the other devices, so that each track is measured once.
+    pub fn set_loudness(&mut self, file: &FileName, loudness: &Loudness) -> Result<()> {
+        self.require(file)?;
+        self.store.put(LOUDNESS, file.as_str(), Some(loudness))
     }
 
     pub fn set_liked(&mut self, file: &FileName, liked: bool) -> Result<()> {
