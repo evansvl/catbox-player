@@ -1,8 +1,9 @@
 //! What plays after what.
 
 use catbox_core::FileName;
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Repeat {
     #[default]
     Off,
@@ -10,7 +11,7 @@ pub enum Repeat {
     One,
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 pub struct Queue {
     tracks: Vec<FileName>,
     /// Play order as indices into `tracks`; a permutation when shuffled.
@@ -28,6 +29,21 @@ impl Queue {
         if self.shuffle {
             self.mix();
         }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.order.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.order.len()
+    }
+
+    /// Whether a queue read from disk can be used without going out of bounds.
+    pub fn is_valid(&self) -> bool {
+        let mut order = self.order.clone();
+        order.sort_unstable();
+        order.into_iter().eq(0..self.tracks.len()) && self.position < self.tracks.len()
     }
 
     pub fn current(&self) -> Option<&FileName> {
@@ -68,6 +84,28 @@ impl Queue {
         self.tracks.push(track);
         let at = (self.position + 1).min(self.order.len());
         self.order.insert(at, self.tracks.len() - 1);
+    }
+
+    pub fn append(&mut self, track: FileName) {
+        self.tracks.push(track);
+        self.order.push(self.tracks.len() - 1);
+    }
+
+    /// Takes an entry out. The current one stays: it is being heard.
+    pub fn remove(&mut self, position: usize) {
+        if position == self.position || position >= self.order.len() {
+            return;
+        }
+        let index = self.order.remove(position);
+        self.tracks.remove(index);
+        for i in &mut self.order {
+            if *i > index {
+                *i -= 1;
+            }
+        }
+        if position < self.position {
+            self.position -= 1;
+        }
     }
 
     pub fn shuffle(&self) -> bool {
@@ -137,6 +175,33 @@ mod tests {
         q.set_shuffle(false);
         assert_eq!(q.current().cloned(), current);
         assert_eq!(q.at(0), Some(&name(0)));
+    }
+
+    #[test]
+    fn removing_keeps_the_current_track_and_the_order() {
+        let mut q = queue(5, 2);
+        q.append(name(9));
+        q.remove(2);
+        assert_eq!(q.len(), 6, "the current track stays");
+        q.remove(0);
+        q.remove(2);
+        assert_eq!(q.current(), Some(&name(2)));
+        let left: Vec<_> = (0..q.len()).map(|p| q.at(p).unwrap().clone()).collect();
+        assert_eq!(left, [1, 2, 4, 9].map(name));
+        assert!(q.is_valid());
+        q.set_shuffle(true);
+        q.remove(3);
+        q.set_shuffle(false);
+        assert_eq!(q.current(), Some(&name(2)));
+        assert!(q.is_valid());
+    }
+
+    #[test]
+    fn a_damaged_queue_is_noticed() {
+        assert!(!Queue::default().is_valid());
+        let json =
+            r#"{"tracks":["a.mp3"],"order":[1],"position":0,"shuffle":false,"repeat":"Off"}"#;
+        assert!(!serde_json::from_str::<Queue>(json).unwrap().is_valid());
     }
 
     #[test]

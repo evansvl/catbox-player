@@ -10,6 +10,7 @@ mod crypto;
 pub mod download;
 mod error;
 pub mod library;
+pub mod lyrics;
 pub mod media;
 pub mod model;
 mod store;

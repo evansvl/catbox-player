@@ -32,6 +32,8 @@ pub enum Error {
     Tags { path: PathBuf, message: String },
     #[error("downloaded file {0} does not match its checksum")]
     Checksum(String),
+    #[error("lyrics search: {0}")]
+    Lyrics(String),
     #[error("database error: {0}")]
     Database(#[from] rusqlite::Error),
     #[error("data format error: {0}")]

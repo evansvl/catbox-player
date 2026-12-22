@@ -40,7 +40,7 @@ fn two_devices_share_a_library() {
     let (pc, phone) = (temp.path().join("pc"), temp.path().join("phone"));
     let music = temp.path().join("music");
     std::fs::create_dir_all(music.join("album")).unwrap();
-    std::fs::write(music.join("album/Первая.wav"), wav(1)).unwrap();
+    std::fs::write(music.join("album/Été.wav"), wav(1)).unwrap();
     std::fs::write(music.join("second.wav"), wav(2)).unwrap();
     std::fs::write(music.join("cover.jpg"), b"x").unwrap();
 
@@ -52,7 +52,7 @@ fn two_devices_share_a_library() {
 
     let list = ok(&server, &phone, "", &["list"]);
     assert_eq!(list.lines().count(), 2, "{list}");
-    let found = ok(&server, &phone, "", &["list", "первая"]);
+    let found = ok(&server, &phone, "", &["list", "été"]);
     let file = found.split('\t').next().unwrap();
     let path = ok(&server, &phone, "", &["download", file]);
     assert_eq!(std::fs::read(path.trim()).unwrap(), wav(1));
@@ -63,7 +63,7 @@ fn two_devices_share_a_library() {
     ok(&server, &phone, "", &["sync"]);
     ok(&server, &pc, "", &["sync"]);
     let shown = ok(&server, &pc, "", &["playlist", "show", "mix"]);
-    assert!(shown.contains("♥") && shown.contains("Первая"), "{shown}");
+    assert!(shown.contains("♥") && shown.contains("Été"), "{shown}");
 
     ok(&server, &pc, "", &["remove", "--delete-file", file]);
     ok(&server, &pc, "", &["sync"]);

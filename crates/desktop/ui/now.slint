@@ -1,0 +1,132 @@
+import { Button } from "std-widgets.slint";
+import { Icons, Theme } from "theme.slint";
+import { Card } from "widgets.slint";
+
+export struct LyricLine {
+    text: string,
+}
+
+// The cover and lyrics of the current track.
+export component NowPanel inherits Card {
+    in property <string> file;
+    in property <image> cover;
+    in property <[LyricLine]> lyrics;
+    in property <bool> synced;
+    // The line being sung, or -1.
+    in property <int> line: -1;
+    in property <string> status;
+    callback find();
+    callback seek(int);
+
+    property <bool> has-lyrics: lyrics.length > 0;
+    // Middle of the line being sung.
+    property <length> line-middle;
+    // Off for a while after the listener scrolls.
+    property <bool> following: true;
+    property <length> cover-size: has-lyrics ? 132px : min(root.width - 32px, root.height - 120px);
+
+    function follow() {
+        if (synced && following && line >= 0) {
+            view.content-y = clamp(view.height / 2 - line-middle, min(0px, view.height - view.content-height), 0px);
+        }
+    }
+    changed line-middle => { root.follow(); }
+    changed following => { root.follow(); }
+    changed file => {
+        root.following = true;
+        view.content-y = 0;
+    }
+    Timer {
+        interval: 5s;
+        running: !root.following;
+        triggered => { root.following = true; }
+    }
+
+    background: Theme.panel;
+    if Theme.gap == 0: Rectangle {
+        x: Theme.panel-on-left ? parent.width - 1px : 0px;
+        width: 1px;
+        background: Theme.line;
+    }
+
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: 16px;
+        width: root.cover-size;
+        height: root.cover-size;
+        background: Theme.raised;
+        border-radius: min(Theme.cover-rounding, self.width / 2);
+        clip: true;
+        Path {
+            width: 34%;
+            height: 34%;
+            viewbox-width: 24;
+            viewbox-height: 24;
+            commands: Icons.note;
+            fill: Theme.line;
+        }
+        Image {
+            width: 100%;
+            height: 100%;
+            source: root.cover;
+            image-fit: ImageFit.cover;
+        }
+    }
+
+    view := Flickable {
+        x: 0;
+        y: root.cover-size + 28px;
+        width: root.width;
+        height: root.height - self.y - 8px;
+        visible: root.has-lyrics;
+        content-width: self.width;
+        content-height: lines.preferred-height;
+        animate content-y { duration: Theme.lyrics-scroll; easing: ease-out; }
+        flicked => { root.following = false; }
+        lines := VerticalLayout {
+            width: root.width;
+            padding-left: 20px;
+            padding-right: 20px;
+            padding-bottom: 24px;
+            for lyric[i] in root.lyrics: Rectangle {
+                property <bool> active: root.synced && i == root.line;
+                property <length> middle: self.y + self.height / 2;
+                changed active => { if (self.active) { root.line-middle = self.middle; } }
+                height: words.preferred-height + 8px;
+                words := Text {
+                    width: parent.width;
+                    text: lyric.text == "" ? " " : lyric.text;
+                    color: parent.active ? Theme.accent : !root.synced || line-area.has-hover ? Theme.text : Theme.dim;
+                    font-size: Theme.lyrics-size;
+                    font-weight: parent.active ? 600 : 400;
+                    wrap: word-wrap;
+                    vertical-alignment: center;
+                    horizontal-alignment: center;
+                }
+                line-area := TouchArea {
+                    enabled: root.synced;
+                    mouse-cursor: root.synced ? pointer : default;
+                    clicked => { root.following = true; root.seek(i); }
+                }
+            }
+        }
+    }
+
+    if !root.has-lyrics && root.file != "": VerticalLayout {
+        x: 16px;
+        y: root.cover-size + 32px;
+        width: root.width - 32px;
+        height: self.preferred-height;
+        spacing: 10px;
+        Text {
+            text: root.status;
+            color: Theme.dim;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            alignment: center;
+            Button { text: "Find lyrics"; clicked => { root.find(); } }
+        }
+    }
+}

@@ -62,6 +62,26 @@ impl Cache {
         self.finish(&part, file)
     }
 
+    /// Keeps a copy of a file that was just uploaded, so that it need not be
+    /// downloaded to be played. Only while there is room within `max_bytes`:
+    /// a big upload must not push out what is being listened to.
+    pub fn add_local(&self, source: &Path, track: &Track, max_bytes: u64) -> Result<bool> {
+        let used: u64 = self.files()?.iter().map(|(_, size, _)| size).sum();
+        if used + track.size > max_bytes || self.get(&track.file).is_some() {
+            return Ok(false);
+        }
+        let part = self.part_path(&track.file);
+        fs::copy(source, &part).map_err(|e| Error::file(source, e))?;
+        // The original may have been edited since it was uploaded.
+        if hash_file(&part)?.0 != track.sha256 {
+            remove_if_exists(&part)?;
+            return Ok(false);
+        }
+        self.finish(&part, &track.file)?;
+        self.touch(&track.file);
+        Ok(true)
+    }
+
     pub fn remove(&self, file: &FileName) -> Result<()> {
         remove_if_exists(&self.path(file))?;
         remove_if_exists(&self.part_path(file))
@@ -77,6 +97,23 @@ impl Cache {
 
     /// Deletes least recently used tracks until the rest fit in `max_bytes`.
     pub fn trim(&self, max_bytes: u64, keep: &[FileName]) -> Result<()> {
+        let mut files = self.files()?;
+        let mut total: u64 = files.iter().map(|(_, size, _)| size).sum();
+        files.sort();
+        for (_, size, name) in files {
+            if total <= max_bytes {
+                break;
+            }
+            if !keep.contains(&name) {
+                self.remove(&name)?;
+                total -= size;
+            }
+        }
+        Ok(())
+    }
+
+    /// Complete tracks: time of last use, size and name.
+    fn files(&self) -> Result<Vec<(Option<SystemTime>, u64, FileName)>> {
         let mut files = Vec::new();
         for entry in fs::read_dir(&self.dir).map_err(|e| Error::file(&self.dir, e))? {
             let entry = entry.map_err(|e| Error::file(&self.dir, e))?;
@@ -91,18 +128,7 @@ impl Cache {
             let Ok(meta) = entry.metadata() else { continue };
             files.push((meta.modified().ok(), meta.len(), name));
         }
-        let mut total: u64 = files.iter().map(|(_, size, _)| size).sum();
-        files.sort();
-        for (_, size, name) in files {
-            if total <= max_bytes {
-                break;
-            }
-            if !keep.contains(&name) {
-                self.remove(&name)?;
-                total -= size;
-            }
-        }
-        Ok(())
+        Ok(files)
     }
 
     fn download(
@@ -172,5 +198,35 @@ fn remove_if_exists(path: &Path) -> Result<()> {
     match fs::remove_file(path) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(Error::file(path, e)),
         _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uploads_are_kept_only_when_unchanged_and_there_is_room() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("song.mp3");
+        fs::write(&source, b"sound").unwrap();
+        let (sha256, size) = hash_file(&source).unwrap();
+        let track: Track = serde_json::from_value(serde_json::json!({
+            "file": "a.mp3", "title": "t", "sha256": sha256, "size": size,
+        }))
+        .unwrap();
+        let cache = Cache::open(dir.path().join("tracks")).unwrap();
+
+        assert!(!cache.add_local(&source, &track, size - 1).unwrap());
+        assert!(cache.get(&track.file).is_none());
+
+        fs::write(&source, b"other").unwrap();
+        assert!(!cache.add_local(&source, &track, 100).unwrap());
+        assert!(cache.get(&track.file).is_none());
+
+        fs::write(&source, b"sound").unwrap();
+        assert!(cache.add_local(&source, &track, 100).unwrap());
+        let copy = cache.get(&track.file).unwrap();
+        assert_eq!(fs::read(copy).unwrap(), b"sound");
     }
 }

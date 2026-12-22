@@ -53,8 +53,16 @@ pub(crate) fn read_tags(path: &Path) -> Result<Tags> {
     Ok(tags)
 }
 
-/// Encoded cover picture embedded in an audio file, if any.
-pub fn read_cover(source: impl Read + Seek) -> Option<Vec<u8>> {
+/// What an audio file carries besides sound.
+#[derive(Debug, Default)]
+pub struct Embedded {
+    /// The front cover, or another picture, as an encoded image.
+    pub cover: Option<Vec<u8>>,
+    /// Timestamps may be included.
+    pub lyrics: Option<String>,
+}
+
+pub fn read_embedded(source: impl Read + Seek) -> Option<Embedded> {
     let file = lofty::probe::Probe::new(std::io::BufReader::new(source))
         .guess_file_type()
         .ok()?
@@ -62,9 +70,18 @@ pub fn read_cover(source: impl Read + Seek) -> Option<Vec<u8>> {
         .ok()?;
     let pictures = || file.tags().iter().flat_map(|tag| tag.pictures());
     let front = pictures().find(|p| p.pic_type() == lofty::picture::PictureType::CoverFront);
-    front
+    let cover = front
         .or_else(|| pictures().next())
-        .map(|picture| picture.data().to_vec())
+        .map(|picture| picture.data().to_vec());
+    let mut lyrics: Vec<&str> = [ItemKey::Lyrics, ItemKey::UnsyncLyrics]
+        .into_iter()
+        .flat_map(|key| file.tags().iter().filter_map(move |t| t.get_string(key)))
+        .filter(|text| !text.trim().is_empty())
+        .collect();
+    // Those with timestamps are worth more.
+    lyrics.sort_by_key(|text| crate::lyrics::parse(text).iter().all(|l| l.time.is_none()));
+    let lyrics = lyrics.first().map(|text| (*text).to_owned());
+    Some(Embedded { cover, lyrics })
 }
 
 /// Hex SHA-256 and size of a file.

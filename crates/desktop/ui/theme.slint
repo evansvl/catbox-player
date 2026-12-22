@@ -1,13 +1,66 @@
+// One color, or a gradient of three.
+export struct Fill {
+    plain: bool,
+    start: color,
+    middle: color,
+    end: color,
+    direction: angle,
+}
+
 export global Theme {
-    out property <color> background: #16171b;
-    out property <color> panel: #1c1d22;
-    out property <color> raised: #26282f;
-    out property <color> line: #2b2d35;
-    out property <color> text: #e6e7ea;
-    out property <color> dim: #9a9ca6;
-    out property <color> accent: #f08c5a;
-    out property <color> error: #f2777a;
-    out property <length> row: 30px;
+    pure function paint(fill: Fill) -> brush {
+        return fill.plain ? fill.start
+            : @linear-gradient(fill.direction, fill.start 0%, fill.middle 50%, fill.end 100%);
+    }
+    // All of this comes from the look, see style.rs.
+    in property <bool> light;
+    // Areas
+    in property <Fill> background-fill;
+    in property <Fill> title-bar-fill;
+    in property <Fill> list-fill;
+    in property <Fill> panel-fill;
+    in property <Fill> player-fill;
+    in property <Fill> border-fill;
+    out property <brush> background: paint(background-fill);
+    out property <brush> title-bar: paint(title-bar-fill);
+    out property <brush> list: paint(list-fill);
+    out property <brush> panel: paint(panel-fill);
+    out property <brush> player: paint(player-fill);
+    out property <brush> border: paint(border-fill);
+    pure public function preview(fill: Fill) -> brush { return paint(fill); }
+
+    in property <color> popup;
+    in property <color> raised;
+    in property <color> line;
+    in property <color> text;
+    in property <color> dim;
+    in property <color> faint;
+    in property <color> error;
+    // Follows the window's `accent`, which is animated.
+    in-out property <color> accent;
+    in property <float> wallpaper-opacity;
+
+    in property <string> font;
+    in property <length> size: 13px;
+    in property <length> lyrics-size: 14px;
+
+    in property <length> gap;
+    in property <length> rounding;
+    in property <length> border-width;
+    in property <length> row: 29px;
+    in property <length> row-rounding;
+    in property <length> cover-rounding;
+    in property <bool> player-on-top;
+    in property <bool> panel-on-left;
+    in property <length> panel-width: 320px;
+    // 0 left, 1 center, 2 right.
+    in property <int> album-titles;
+
+    in property <duration> fade;
+    in property <duration> lyrics-scroll;
+
+    // The title bar.
+    out property <length> bar: 38px;
 }
 
 // Drawn on a 24x24 grid.
@@ -19,5 +72,10 @@ export global Icons {
     out property <string> heart: "M12 20.5 L10.6 19.2 C5.4 14.5 2 11.4 2 7.6 C2 4.5 4.4 2.1 7.5 2.1 C9.2 2.1 10.9 2.9 12 4.2 C13.1 2.9 14.8 2.1 16.5 2.1 C19.6 2.1 22 4.5 22 7.6 C22 11.4 18.6 14.5 13.4 19.2 Z";
     out property <string> shuffle: "M16 4 L21 8 L16 12 V9.2 H14.2 L7.6 17.2 H3 V14.8 H6.4 L13 6.8 H16 Z M3 6.8 H7.6 L9.7 9.3 L8.2 11.1 L6.4 9.2 H3 Z M12.7 13 L14.2 14.8 H16 V12 L21 16 L16 20 V17.2 H13 L11.2 14.9 Z";
     out property <string> repeat: "M7 6 H17 V3 L22 7.2 L17 11.4 V8.4 H7 V12 H4.6 V8.4 C4.6 7 5.6 6 7 6 Z M17 18 H7 V21 L2 16.8 L7 12.6 V15.6 H17 V12 H19.4 V15.6 C19.4 17 18.4 18 17 18 Z";
-    out property <string> volume: "M3 9 H7 L12 4 V20 L7 15 H3 Z M14.5 8 C16.5 9.5 16.5 14.5 14.5 16 L15.7 17.6 C19 15 19 9 15.7 6.4 Z";
+    out property <string> close: "M5 6.4 L6.4 5 L12 10.6 L17.6 5 L19 6.4 L13.4 12 L19 17.6 L17.6 19 L12 13.4 L6.4 19 L5 17.6 L10.6 12 Z";
+    out property <string> menu: "M4 6 H20 V8 H4 Z M4 11 H20 V13 H4 Z M4 16 H20 V18 H4 Z";
+    out property <string> lyrics: "M4 5 H20 V7 H4 Z M4 9 H15 V11 H4 Z M4 13 H20 V15 H4 Z M4 17 H12 V19 H4 Z";
+    out property <string> note: "M9 4 L20 2 V16 A3.5 3 0 1 1 18 13.3 V6.4 L11 7.7 V18 A3.5 3 0 1 1 9 15.3 Z";
+    // The lens is a ring: the inner circle runs the other way.
+    out property <string> search: "M10 3 A7 7 0 1 1 9.99 3 Z M10 5 A5 5 0 1 0 10.01 5 Z M14.4 15.8 L15.8 14.4 L21 19.6 L19.6 21 Z";
 }

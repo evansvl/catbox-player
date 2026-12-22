@@ -32,14 +32,15 @@ impl MediaKeys {
         Self(controls.attach(on_event).is_ok().then_some(controls))
     }
 
-    pub fn show_track(&mut self, track: Option<&Track>) {
+    /// `cover` is a `file://` address of a picture.
+    pub fn show_track(&mut self, track: Option<&Track>, cover: Option<&str>) {
         if let Some(controls) = &mut self.0 {
             let metadata = track.map_or_else(MediaMetadata::default, |t| MediaMetadata {
                 title: Some(&t.title),
                 artist: t.artist.as_deref(),
                 album: t.album.as_deref(),
                 duration: Some(Duration::from_millis(t.duration_ms)),
-                cover_url: None,
+                cover_url: cover,
             });
             let _ = controls.set_metadata(metadata);
         }

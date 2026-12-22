@@ -1,10 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod looks;
 mod media_keys;
 mod playback;
 mod queue;
 mod secrets;
+mod style;
 mod worker;
 
 // Generated code is outside our control.

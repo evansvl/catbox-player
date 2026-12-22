@@ -16,6 +16,8 @@ pub struct Playback {
     pub queue: Queue,
     last_id: u64,
     current: Option<u64>,
+    /// Where to continue a track from an earlier run that is not loaded yet.
+    resume: Option<Duration>,
     /// Handed to the engine to follow without a gap: id and queue position.
     upcoming: Option<(u64, usize)>,
     failures: u32,
@@ -39,14 +41,27 @@ impl Playback {
             queue: Queue::default(),
             last_id: 0,
             current: None,
+            resume: None,
             upcoming: None,
             failures: 0,
         }
     }
 
-    /// The track that is playing or loading.
+    /// Brings back the queue of an earlier run, paused.
+    pub fn restore(&mut self, queue: Queue, position: Duration) {
+        if queue.is_valid() {
+            self.queue = queue;
+            self.resume = Some(position);
+        }
+    }
+
+    /// The track that is playing, loading or waiting to be resumed.
     pub fn track(&self) -> Option<&FileName> {
-        self.current.and_then(|_| self.queue.current())
+        if self.current.is_some() || self.resume.is_some() {
+            self.queue.current()
+        } else {
+            None
+        }
     }
 
     pub fn is_playing(&self) -> bool {
@@ -56,7 +71,7 @@ impl Playback {
     pub fn position(&self) -> Duration {
         match self.current {
             Some(_) => self.player.position(),
-            None => Duration::ZERO,
+            None => self.resume.unwrap_or_default(),
         }
     }
 
@@ -67,16 +82,28 @@ impl Playback {
     /// Plays the track at a queue position. `find` looks tracks up by name;
     /// ones that were removed meanwhile are passed over.
     pub fn play_at(&mut self, position: usize, find: &dyn Fn(&FileName) -> Option<Track>) -> bool {
+        self.play_from(position, Duration::ZERO, find)
+    }
+
+    fn play_from(
+        &mut self,
+        position: usize,
+        mut from: Duration,
+        find: &dyn Fn(&FileName) -> Option<Track>,
+    ) -> bool {
         let mut position = position;
+        self.resume = None;
         for _ in 0..=MAX_FAILURES {
             let item = self.item(position, find);
             if let Some((id, item)) = item {
                 self.queue.move_to(position);
                 self.current = Some(id);
-                self.player.play(item, Duration::ZERO);
+                self.player.play(item, from);
                 self.refresh_next(find);
                 return true;
             }
+            // Meant for the track that turned out to be missing.
+            from = Duration::ZERO;
             match self.queue.after(position, true) {
                 Some(next) => position = next,
                 None => break,
@@ -112,19 +139,23 @@ impl Playback {
         if self.current.is_some() {
             self.player.set_paused(!self.player.is_paused());
         } else if self.queue.current().is_some() {
-            self.play_at(self.queue.position(), find);
+            let from = self.resume.take().unwrap_or_default();
+            self.play_from(self.queue.position(), from, find);
         }
     }
 
-    pub fn seek(&self, position: Duration) {
+    pub fn seek(&mut self, position: Duration) {
         if self.current.is_some() {
             self.player.seek(position);
+        } else if let Some(resume) = &mut self.resume {
+            *resume = position;
         }
     }
 
     pub fn stop(&mut self) {
         self.player.stop();
         self.current = None;
+        self.resume = None;
         self.upcoming = None;
     }
 

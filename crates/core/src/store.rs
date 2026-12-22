@@ -17,6 +17,7 @@ use crate::Result;
 pub(crate) const TRACK: &str = "track";
 pub(crate) const LIKE: &str = "like";
 pub(crate) const PLAYLIST: &str = "playlist";
+pub(crate) const LYRICS: &str = "lyrics";
 
 pub(crate) const SNAPSHOT_FORMAT: u32 = 1;
 

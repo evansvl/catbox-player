@@ -93,7 +93,7 @@ fn changes_travel_both_ways() {
     assert!(b.library.is_liked(&one.file).unwrap());
 
     let two = b.upload(2);
-    let mut playlist = b.library.create_playlist("Дорога").unwrap();
+    let mut playlist = b.library.create_playlist("Café").unwrap();
     playlist.tracks = vec![two.file.clone(), one.file.clone()];
     b.library.save_playlist(&playlist).unwrap();
     b.library.set_liked(&one.file, false).unwrap();
@@ -108,6 +108,27 @@ fn changes_travel_both_ways() {
     a.sync(&account);
     b.sync(&account);
     assert_eq!(b.files(), [one.file]);
+}
+
+#[test]
+fn lyrics_travel_with_the_library() {
+    let server = FakeCatbox::start(HASH);
+    let (mut a, mut b, account) = pair(&server);
+    fs::write(a.dir.path().join("song 1.lrc"), "\u{feff}[00:01.00]Été\n").unwrap();
+    let one = a.upload(1).file;
+    let two = a.upload(2).file;
+    a.library.set_lyrics(&two, Some("words")).unwrap();
+    a.sync(&account);
+    b.sync(&account);
+    let lyrics = |d: &Device, file| d.library.lyrics(file).unwrap();
+    assert_eq!(lyrics(&b, &one).as_deref(), Some("[00:01.00]Été"));
+    assert_eq!(lyrics(&b, &two).as_deref(), Some("words"));
+
+    b.library.set_lyrics(&one, None).unwrap();
+    b.library.remove_track(&two).unwrap();
+    b.sync(&account);
+    a.sync(&account);
+    assert_eq!((lyrics(&a, &one), lyrics(&a, &two)), (None, None));
 }
 
 #[test]

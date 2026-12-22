@@ -7,9 +7,12 @@ use crate::account::{Account, Userhash};
 use crate::cache::Cache;
 use crate::crypto::Cipher;
 use crate::media::{Tags, audio_extension, hash_file, read_tags};
-use crate::store::{LIKE, PLAYLIST, Store, TRACK, random_id};
+use crate::store::{LIKE, LYRICS, PLAYLIST, Store, TRACK, random_id};
 use crate::sync::{self, AlbumStorage, SyncReport};
 use crate::{Catbox, Error, FileName, Playlist, Result, Track};
+
+/// Longer files are not lyrics.
+const MAX_LYRICS: u64 = 256 * 1024;
 
 /// The music library of one device.
 pub struct Library {
@@ -62,7 +65,8 @@ impl Library {
         self.store.has_unpublished_changes()
     }
 
-    /// Uploads an audio file and adds it to the library.
+    /// Uploads an audio file and adds it to the library, together with lyrics
+    /// from an `.lrc` file of the same name if there is one.
     pub fn upload(&mut self, path: &Path, catbox: &Catbox) -> Result<AddOutcome> {
         let extension = audio_extension(path)
             .ok_or_else(|| Error::Invalid(format!("{}: not an audio file", path.display())))?;
@@ -75,7 +79,11 @@ impl Library {
         // The original name could be private; catbox only needs the extension.
         let file = catbox.upload_path(path, &format!("track.{extension}"))?;
         let fallback = path.file_stem().map(|s| s.to_string_lossy().into_owned());
-        self.add(file, fallback, tags, sha256, size)
+        let outcome = self.add(file, fallback, tags, sha256, size)?;
+        if let (AddOutcome::Added(track), Some(lyrics)) = (&outcome, lyrics_beside(path)) {
+            self.set_lyrics(&track.file, Some(&lyrics))?;
+        }
+        Ok(outcome)
     }
 
     /// Adds a file that is already on catbox.
@@ -177,7 +185,22 @@ impl Library {
     pub fn remove_track(&mut self, file: &FileName) -> Result<()> {
         self.require(file)?;
         self.store.put(TRACK, file.as_str(), None::<&Track>)?;
+        self.store
+            .put(LYRICS, file.as_str(), None::<&str>.as_ref())?;
         self.set_liked_record(file, false)
+    }
+
+    /// Lyrics added to a track. Those inside the audio file are not here; see
+    /// [`read_embedded`](crate::media::read_embedded).
+    pub fn lyrics(&self, file: &FileName) -> Result<Option<String>> {
+        let json = self.store.get(LYRICS, file.as_str())?;
+        Ok(json.and_then(|json| serde_json::from_str(&json).ok()))
+    }
+
+    /// Lyrics go to the other devices with the rest of the library.
+    pub fn set_lyrics(&mut self, file: &FileName, lyrics: Option<&str>) -> Result<()> {
+        self.require(file)?;
+        self.store.put(LYRICS, file.as_str(), lyrics.as_ref())
     }
 
     pub fn set_liked(&mut self, file: &FileName, liked: bool) -> Result<()> {
@@ -239,6 +262,15 @@ impl Library {
             None => Err(Error::Invalid(format!("{file} is not in the library"))),
         }
     }
+}
+
+fn lyrics_beside(path: &Path) -> Option<String> {
+    let path = path.with_extension("lrc");
+    let size = std::fs::metadata(&path).ok()?.len();
+    let bytes = (size <= MAX_LYRICS).then(|| std::fs::read(&path).ok())??;
+    let text = String::from_utf8(bytes).ok()?;
+    let text = text.trim_start_matches('\u{feff}').trim();
+    (!text.is_empty()).then(|| text.to_owned())
 }
 
 fn parse_track(id: &str, json: &str) -> Option<Track> {

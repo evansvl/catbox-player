@@ -2,12 +2,15 @@
 //! thread with its own database connection.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
 
 use anyhow::Result;
+use catbox_core::cache::Cache;
 use catbox_core::media::audio_extension;
 use catbox_core::{Account, AddOutcome, Catbox, Endpoints, Library};
 
+use crate::app::CACHE_LIMIT;
 use crate::secrets::Secrets;
 
 pub enum Job {
@@ -34,12 +37,14 @@ pub enum Update {
 pub fn start(
     dir: &Path,
     endpoints: Endpoints,
+    cache: Arc<Cache>,
     notify: impl Fn(Update) + Send + 'static,
 ) -> Result<Sender<Job>> {
     let mut worker = Worker {
         library: Library::open(&dir.join("library.db"))?,
         secrets: Secrets::new(dir),
         endpoints,
+        cache,
         account: None,
         notify: Box::new(notify),
     };
@@ -60,6 +65,7 @@ struct Worker {
     library: Library,
     secrets: Secrets,
     endpoints: Endpoints,
+    cache: Arc<Cache>,
     account: Option<(Account, Catbox)>,
     notify: Box<dyn Fn(Update) + Send>,
 }
@@ -82,21 +88,21 @@ impl Worker {
                 (self.notify)(Update::Account(self.account.clone()));
             }
             Job::Create(userhash) => {
-                self.status("Создаю библиотеку…");
+                self.status("Creating the library…");
                 let userhash: catbox_core::Userhash = userhash.parse()?;
                 let catbox = Catbox::new(userhash.clone(), self.endpoints.clone())?;
                 let account = self.library.create_shared(userhash, &catbox)?;
                 self.signed_in(account, catbox)?;
-                self.status("Библиотека создана");
+                self.status("Library created");
             }
             Job::Join(code) => {
-                self.status("Подключаюсь…");
+                self.status("Connecting…");
                 let account: Account = code.parse()?;
                 let catbox = self.catbox(&account)?;
                 self.library.join(&account, &catbox)?;
                 self.signed_in(account, catbox)?;
                 (self.notify)(Update::LibraryChanged);
-                self.status("Устройство подключено");
+                self.status("Device connected");
             }
             Job::Sync => self.sync()?,
             Job::Upload(paths) => self.upload(paths)?,
@@ -122,14 +128,14 @@ impl Worker {
         let Some((account, catbox)) = &self.account else {
             return Ok(());
         };
-        self.status("Синхронизация…");
+        self.status("Syncing…");
         let report = self.library.sync(account, catbox)?;
         if report.received > 0 {
             (self.notify)(Update::LibraryChanged);
         }
         match report.skipped.first() {
-            Some((name, reason)) => self.status(&format!("Пропущен {name}: {reason}")),
-            None => self.status("Синхронизировано"),
+            Some((name, reason)) => self.status(&format!("Skipped {name}: {reason}")),
+            None => self.status("Synced"),
         }
         Ok(())
     }
@@ -146,26 +152,28 @@ impl Worker {
         let mut errors = Vec::new();
         for (i, path) in files.iter().enumerate() {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
-            self.status(&format!("Загружаю {} из {}: {name}", i + 1, files.len()));
+            self.status(&format!("Uploading {} of {}: {name}", i + 1, files.len()));
             match self.library.upload(path, catbox) {
-                Ok(AddOutcome::Added(_)) => {
+                Ok(AddOutcome::Added(track)) => {
                     added += 1;
+                    // Without the copy the track is simply downloaded later.
+                    let _ = self.cache.add_local(path, &track, CACHE_LIMIT);
                     (self.notify)(Update::LibraryChanged);
                 }
                 Ok(AddOutcome::AlreadyThere(_)) => known += 1,
                 Err(error) => errors.push(format!("{name}: {error}")),
             }
         }
-        let mut summary = format!("Добавлено: {added}");
+        let mut summary = format!("Added: {added}");
         if known > 0 {
-            summary += &format!(", уже были: {known}");
+            summary += &format!(", already there: {known}");
         }
         if added > 0 {
             (self.notify)(Update::NeedsSync);
         }
         match errors.first() {
             Some(first) => (self.notify)(Update::Failed(format!(
-                "{summary}, ошибок: {}. {first}",
+                "{summary}, errors: {}. {first}",
                 errors.len()
             ))),
             None => self.status(&summary),

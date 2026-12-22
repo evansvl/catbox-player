@@ -1,0 +1,110 @@
+import { Button, TextEdit } from "std-widgets.slint";
+import { Fill, Icons, Theme } from "theme.slint";
+import { IconButton } from "widgets.slint";
+
+export struct LookRow {
+    name: string,
+    background: Fill,
+    text: color,
+    accent: color,
+}
+
+// The look as text, beside the player so that changes are seen at once.
+export component LooksPanel inherits Rectangle {
+    in property <[LookRow]> looks;
+    in-out property <string> text;
+    in property <string> problems;
+    callback edited(string);
+    callback choose(int);
+    callback import();
+    callback save();
+    callback close();
+
+    background: Theme.popup;
+    Rectangle { x: 0; width: 1px; background: Theme.line; }
+
+    VerticalLayout {
+        padding: 14px;
+        spacing: 10px;
+        HorizontalLayout {
+            Text {
+                text: "Customize";
+                color: Theme.text;
+                font-size: 16px;
+                font-weight: 600;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            IconButton {
+                label: "Close the editor";
+                icon: Icons.close;
+                icon-size: 13px;
+                clicked => { root.close(); }
+            }
+        }
+        Flickable {
+            height: 58px;
+            content-width: max(self.width, chips.preferred-width);
+            content-height: self.height;
+            chips := HorizontalLayout {
+                x: 0;
+                alignment: start;
+                spacing: 8px;
+                for look[i] in root.looks: Rectangle {
+                    width: max(76px, name.preferred-width + 20px);
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: chip-area.has-hover ? look.accent : Theme.line;
+                    background: Theme.preview(look.background);
+                    accessible-role: button;
+                    accessible-label: "Look " + look.name;
+                    accessible-action-default => { root.choose(i); }
+                    VerticalLayout {
+                        padding: 10px;
+                        alignment: space-between;
+                        name := Text {
+                            text: look.name;
+                            color: look.text;
+                            font-size: 12px;
+                        }
+                        HorizontalLayout {
+                            alignment: start;
+                            Rectangle { width: 28px; height: 4px; border-radius: 2px; background: look.accent; }
+                        }
+                    }
+                    chip-area := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.choose(i); }
+                    }
+                }
+            }
+        }
+        editor := TextEdit {
+            vertical-stretch: 1;
+            text <=> root.text;
+            wrap: no-wrap;
+            font-size: 13px;
+            accessible-label: "The look as text";
+            edited(text) => { root.edited(text); }
+        }
+        if root.problems != "": Text {
+            text: root.problems;
+            color: Theme.error;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Button {
+                text: "Copy all";
+                clicked => {
+                    editor.select-all();
+                    editor.copy();
+                }
+            }
+            Button { text: "Open file…"; clicked => { root.import(); } }
+            Button { text: "Save as…"; clicked => { root.save(); } }
+        }
+    }
+    init => { editor.focus(); }
+}

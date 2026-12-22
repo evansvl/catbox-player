@@ -1,5 +1,12 @@
 import { Theme } from "theme.slint";
 
+// An area of the window, with the border and corners of the look.
+export component Card inherits Rectangle {
+    border-radius: Theme.rounding;
+    border-width: Theme.border-width;
+    border-color: Theme.border;
+}
+
 export component IconButton {
     in property <string> icon;
     in property <string> label;
@@ -16,6 +23,7 @@ export component IconButton {
     Rectangle {
         border-radius: self.height / 2;
         background: area.has-hover ? Theme.raised : transparent;
+        animate background { duration: Theme.fade; }
     }
     Path {
         width: root.icon-size;
@@ -79,45 +87,59 @@ export component Bar {
     }
 }
 
-export component SideItem {
+// A list in the title bar.
+export component Tab {
     in property <string> text;
-    in property <string> count;
+    in property <int> count: -1;
     in property <bool> selected;
+    // As opposed to a list that is always there.
+    in property <bool> is-playlist;
     callback clicked <=> area.clicked;
+    callback rename();
     callback remove();
-    in property <bool> removable;
-    height: 30px;
-    accessible-role: list-item;
+    height: Theme.bar;
+    width: min(200px, words.preferred-width + number.preferred-width + 30px);
+    accessible-role: tab;
     accessible-label: text;
     accessible-item-selected: selected;
     accessible-action-default => { area.clicked(); }
 
     ContextMenuArea {
-        enabled: root.removable;
+        enabled: root.is-playlist;
         Menu {
             MenuItem {
-                title: "Удалить плейлист";
+                title: "Rename\u{2026}";
+                activated => { root.rename(); }
+            }
+            MenuItem {
+                title: "Delete playlist\u{2026}";
                 activated => { root.remove(); }
             }
         }
         area := TouchArea { mouse-cursor: pointer; }
         Rectangle {
-            border-radius: 6px;
-            background: root.selected ? Theme.raised : area.has-hover ? Theme.raised.with-alpha(50%) : transparent;
+            background: root.selected ? Theme.raised : area.has-hover ? Theme.raised.transparentize(0.5) : transparent;
+            animate background { duration: Theme.fade; }
+            Rectangle {
+                y: 0;
+                height: 2px;
+                background: root.selected ? Theme.accent : transparent;
+            }
             HorizontalLayout {
-                padding-left: 10px;
-                padding-right: 10px;
-                spacing: 8px;
-                Text {
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 6px;
+                words := Text {
                     text: root.text;
                     color: root.selected ? Theme.text : Theme.dim;
+                    font-weight: 600;
+                    font-size: 12px;
                     vertical-alignment: center;
                     overflow: elide;
-                    horizontal-stretch: 1;
                 }
-                Text {
-                    text: root.count;
-                    color: Theme.dim;
+                number := Text {
+                    text: root.count < 0 ? "" : root.count;
+                    color: Theme.faint;
                     font-size: 11px;
                     vertical-alignment: center;
                 }
@@ -152,7 +174,7 @@ export component Dialog inherits Rectangle {
             width: min(460px, root.width - 40px);
             height: content.preferred-height;
             border-radius: 10px;
-            background: Theme.panel;
+            background: Theme.popup;
             border-width: 1px;
             border-color: Theme.line;
             content := VerticalLayout {
@@ -168,7 +190,7 @@ export component Dialog inherits Rectangle {
                         horizontal-stretch: 1;
                     }
                     if root.closable: IconButton {
-                        label: "Закрыть";
+                        label: "Close";
                         icon: "M5 6.4 L6.4 5 L12 10.6 L17.6 5 L19 6.4 L13.4 12 L19 17.6 L17.6 19 L12 13.4 L6.4 19 L5 17.6 L10.6 12 Z";
                         icon-size: 14px;
                         clicked => { root.close(); }
