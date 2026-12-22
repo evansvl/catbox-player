@@ -1,0 +1,15 @@
+name: An idea
+description: Something the player could do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like?
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: What would it be good for?
+      description: How do you manage without it now?

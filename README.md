@@ -1,123 +1,108 @@
-# catbox-player
+<div align="center">
 
-A music library on [catbox.moe](https://catbox.moe), shared between your PC and phone.
+<img src="crates/desktop/ui/icon.png" width="128" alt="">
 
-The player for Windows and Linux and the command line tool are ready. An Android app will be built on the same core.
+# Catbox Player
 
-| Crate | What's inside |
-|---|---|
-| `crates/core` | catbox API, database, sync, encryption, downloading tracks to disk |
-| `crates/audio` | audio engine: gapless playback, high-quality resampling |
-| `crates/desktop` | the `catbox-player-desktop` player, built with Slint |
-| `crates/cli` | the `catbox-player` command line tool |
-| `crates/fake-catbox` | an in-memory fake catbox, for tests only |
+**Your music on [catbox.moe](https://catbox.moe), in a player that is nice to use.**
 
-## Desktop player
+Upload your songs once and listen on every computer, with playlists, lyrics and looks of your own.
 
-Ready-made builds are in the artifacts of the latest [CI](https://github.com/evansvl/catbox-player/actions) run. To build it yourself, you need Rust, CMake and a C++ compiler (Visual Studio Build Tools on Windows); on Linux, also install `libasound2-dev` and `libfontconfig-dev`:
+[**Download**](https://github.com/evansvl/catbox-player/releases/latest) · [Guide](docs/guide.md) · [Report a problem](https://github.com/evansvl/catbox-player/issues/new/choose)
 
-```bash
-cargo run --release -p catbox-desktop
-```
+![The track list with lyrics beside it](docs/images/main.png)
 
-On first launch, enter your `userhash` to create a library, or a code from another device to join an existing one.
+</div>
 
-- A track starts playing before it has fully downloaded, and the next two are fetched ahead of time. Downloads are kept on disk, up to 5 GB.
-- Formats: MP3, FLAC, Ogg Vorbis, Opus, AAC/M4A, WAV, AIFF.
-- Your changes are sent automatically after a few seconds; changes from other devices are checked every 10 minutes.
-- Lyrics are shown beside the track list, and the line being sung is lit if the times are known. They come from the music file, from a `.lrc` file next to it at upload, or from a search on [lrclib.net](https://lrclib.net). Lyrics you pick are synced with the library.
-- Searching for lyrics sends lrclib.net the words you search for. The player does so by itself, for tracks without lyrics, only if you turn on "Find missing lyrics automatically".
-- Tracks can play equally loud, one by one or album by album ("Sound…" in the menu). ReplayGain tags are used if there are any; other tracks are measured once they are on disk, and the result is synced with the library. The files themselves are not changed.
-- A ten-band equalizer with presets is in the same window. It lowers the overall volume as much as needed for boosted bands not to clip.
-- The queue and the position in the track are still there after a restart.
-- Keys: Space to pause, ←/→ to seek, Ctrl+←/→ for previous and next, Ctrl+↑/↓ for volume, Ctrl+F to search, Ctrl+L for lyrics, Ctrl+E for sound, Ctrl+, to customize, arrows and Enter to select and play. Media keys work too.
+## What it does
 
-### Looks
+- 🎵 **Plays right away.** A track starts before it has fully downloaded, and what you played stays on disk for when you are offline.
+- 🔄 **Keeps devices in step.** Likes, playlists, lyrics and statistics are the same everywhere, and encrypted on the way.
+- 🎤 **Shows lyrics**, line by line, from the file or found online.
+- 🎨 **Looks how you want.** Pick one of the ready looks or write your own.
+- 🎧 **Sounds how you want.** Equalizer, equal loudness, crossfade, and albums without gaps.
+- 🔗 **Shares.** Send friends one link to a track or a whole playlist. They don't need the player.
+- 📊 **Remembers** what you listened to this month, this year and ever.
+- ✨ **And the small things:** mini player, full screen, sleep timer, media keys, playing on from the tray, Discord status if you want it.
 
-The whole look is a text file, in the manner of Hyprland's config. Open the editor with Ctrl+, or from the menu: changes show as you type, and a line with a mistake is reported and skipped.
+MP3, FLAC, Ogg Vorbis, Opus, AAC/M4A, WAV and AIFF all play.
 
-```ini
-$pink = #ff4fa3
+## Get started
 
-colors {
-    accent = $pink
-    border = #38e1ff $pink 45deg
-    panel = rgba(100f1ccc)
-}
+1. **Download** the player from the [releases](https://github.com/evansvl/catbox-player/releases/latest) page. On Windows, take `catbox-player-setup.exe`; there is an archive for Linux.
+2. **Make an account** on [catbox.moe](https://catbox.moe), if you have none, and copy the `userhash` from its Manage Account page.
+3. **Paste it** into the player and drop your music on the window. That's it.
 
-wallpaper {
-    image = cover
-}
+For another computer, choose "Connect a device" in the menu and enter the code there.
 
-shape {
-    gap = 12
-    rounding = 12
-    border-width = 2
-}
+> [!NOTE]
+> The installer is not signed, so Windows may warn that it does not know it. Choose "More info", then "Run anyway".
 
-bind = CTRL SHIFT, S, shuffle
-```
+> [!IMPORTANT]
+> Your `userhash` and the code for another device are as good as a password. Don't show them to anyone.
 
-- Colors, gradients, transparency, blur, wallpaper, fonts, gaps, corners, borders, the places of the player and lyrics, animations and keys can be changed. The [usual look](crates/desktop/looks/Gold.conf) lists every setting.
-- `accent = cover` and `image = cover` take the color and the background from the cover of the current track.
-- To share a look, copy its text or save it to a file. A look cannot run programs or open addresses.
-- The look in use is `look.conf` in the data folder (`%APPDATA%\catbox-player` on Windows, `~/.local/share/catbox-player` on Linux), and can be edited there as well. Your own looks and wallpapers go to the `looks` folder next to it.
-- Blur behind the window needs Windows 11.
+## Looks
 
-## Command line tool
+| Liquid Glass | Tokyo Night |
+|:---:|:---:|
+| ![Liquid Glass](docs/images/look-liquid-glass.png) | ![Tokyo Night](docs/images/look-tokyo-night.png) |
+| **Latte** | **Rosé Pine** |
+| ![Latte](docs/images/look-latte.png) | ![Rosé Pine](docs/images/look-rose-pine.png) |
 
-```bash
-cargo install --path crates/cli
-```
+There are also Gold, Catppuccin, Dracula, Gruvbox, Nord and more. Every look is a small text file that you can [change and share](docs/guide.md#looks).
 
-On the first device (your `userhash` is on the Manage Account page; the tool asks for it, so don't pass it as an argument):
+## More pictures
 
-```bash
-catbox-player init
-catbox-player upload ~/Music
-catbox-player sync
-catbox-player pair
-```
+![The full screen with a big cover and lyrics](docs/images/full-screen.png)
 
-On the second, pasting the code printed by `pair`:
+![Albums as a grid of covers](docs/images/albums.png)
 
-```bash
-catbox-player join
-catbox-player list
-```
+<div align="center"><img src="docs/images/mini.png" alt="The mini player"></div>
 
-For the other commands, see `catbox-player --help`.
+## Questions
 
-## How sync works
+<details>
+<summary><b>Can others see my music?</b></summary>
 
-The catbox API cannot list an account's files, so the library is kept in a separate album.
+Your library (what you have, like and play) is encrypted. The tracks themselves are ordinary catbox files: anyone who has the link to one can download it.
+</details>
 
-- Each device keeps one file of its own in the album: an encrypted snapshot of the whole library.
-- After a change, it adds a new snapshot and only then removes its old one. It never touches other devices' snapshots, so syncing at the same time is safe.
-- After reading the other snapshots, a device merges them into its own database. For each track, like and playlist, the later change wins. A playlist counts as a single record: if it was edited on two devices before they synced, the later version is kept.
+<details>
+<summary><b>Is it safe to delete my own copies?</b></summary>
 
-Snapshots are compressed and encrypted with XChaCha20-Poly1305, using a key derived from the `userhash` with HKDF-SHA256.
+No, keep them. Catbox does not promise to store files forever, and removes them after copyright complaints.
+</details>
 
-## Good to know
+<details>
+<summary><b>What does the player send, and where?</b></summary>
 
-- **The `pair` code is as good as a password.** It contains the `userhash`, which can be used to delete every file in the account. The player keeps it in the system keyring or, if there is none, in the `account` file, as the command line tool does. On Linux, only your user can read that file.
-- **The tracks themselves are not encrypted.** Anyone with a link can download them.
-- **Keep your originals.** Catbox does not guarantee storage and removes files after copyright complaints.
-- **The album's contents are read from its web page**, because the API has no request for that. Catbox's rules forbid scraping, so it is worth asking the owner for permission. Snapshot storage sits behind the `SnapshotStorage` trait and can be replaced.
-- Catbox limits: 200 MB per file, 500 files per album.
+- To catbox.moe: your tracks and the encrypted library.
+- To lrclib.net: the title and artist when you search for lyrics. It does so by itself only if you turn that on.
+- To GitHub: a question once a day whether there is a new version. You can turn it off.
+- To Discord: the current track, only if you turn that on.
+</details>
 
-## Development
+<details>
+<summary><b>Are there limits?</b></summary>
 
-```bash
-cargo test --workspace
-```
+Catbox takes files of up to 200 MB, and a shared playlist can have up to 500 tracks.
+</details>
 
-The tests never contact the real catbox. To try the apps without it, start the fake server and pass the address it prints in the `CATBOX_PLAYER_SERVER` variable:
+<details>
+<summary><b>What about phones?</b></summary>
 
-```bash
-cargo run -p fake-catbox --example serve
-```
+An Android app is planned, on the same core.
+</details>
+
+## For the curious
+
+- [Guide](docs/guide.md): everything the player can do, keys and looks
+- [Command line tool](docs/cli.md)
+- [How sync works](docs/sync.md)
+- [Building and contributing](CONTRIBUTING.md)
+
+The player is made with Rust and [Slint](https://slint.dev). It is not affiliated with catbox.moe.
 
 ## License
 
-[GNU General Public License, version 3](LICENSE).
+[GNU General Public License, version 3](LICENSE)

@@ -1,0 +1,25 @@
+name: Share a look
+description: Show others the look you made
+title: "Look: "
+body:
+  - type: textarea
+    id: picture
+    attributes:
+      label: Picture
+      description: Drop a screenshot here.
+    validations:
+      required: true
+  - type: textarea
+    id: look
+    attributes:
+      label: The look
+      description: Copy its text from "Customize".
+      render: ini
+    validations:
+      required: true
+  - type: checkboxes
+    id: include
+    attributes:
+      label: May it come with the player?
+      options:
+        - label: Yes, under the license of the project
