@@ -53,7 +53,9 @@ There are also Gold, Catppuccin, Dracula, Gruvbox, Nord and more. Every look is 
 
 ## More pictures
 
-![The full screen with a big cover](docs/images/full-screen.jpg)
+![The full screen with a big cover and lyrics](docs/images/full-screen.jpg)
+
+![The track list with lyrics beside it](docs/images/lyrics.jpg)
 
 ![Searching the library](docs/images/search.jpg)
 
