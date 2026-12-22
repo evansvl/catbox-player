@@ -597,3 +597,79 @@ fn genre_and_cover_come_with_the_start_of_a_file() {
     assert_eq!(embedded.genre, track.genre);
     assert_eq!(embedded.cover.map(|c| c.len()), Some(100_000));
 }
+
+/// Puts a file of that size on the server. Its bytes are no sound.
+fn big_track(server: &FakeCatbox, name: &str, size: usize) -> (Track, Vec<u8>) {
+    let step = name.len() + usize::from(name.as_bytes()[0]);
+    let data: Vec<u8> = (0..size).map(|i| (i * step / 7 + i / 251) as u8).collect();
+    let sha256 = <sha2::Sha256 as sha2::Digest>::digest(&data);
+    let sha256: String = sha256.iter().map(|b| format!("{b:02x}")).collect();
+    server.state().files.insert(name.into(), data.clone());
+    let track = serde_json::json!({
+        "file": name, "title": name, "sha256": sha256, "size": size,
+    });
+    (serde_json::from_value(track).unwrap(), data)
+}
+
+#[test]
+fn a_big_track_comes_over_several_connections() {
+    let server = FakeCatbox::start(HASH);
+    let device = Device::new(&server);
+    let (track, data) = big_track(&server, "aaaaaa.flac", 3_000_000);
+    let dir = device.dir.path().join("tracks");
+    let cache = Cache::open(&dir).unwrap();
+    fs::write(dir.join("aaaaaa.flac.part"), &data[..1000]).unwrap();
+
+    // One connection would need three seconds.
+    server.state().speed = Some(1_000_000);
+    let start = std::time::Instant::now();
+    let path = cache.fetch(&device.catbox, &track).unwrap();
+    let time = start.elapsed();
+    assert!(fs::read(path).unwrap() == data, "in the right order");
+    assert!(time.as_secs_f32() < 2.0, "{time:?}");
+    let ranges = server.state().ranges.clone();
+    assert!(ranges.contains(&"bytes=1000-132071".into()), "{ranges:?}");
+    assert!(ranges.len() > 4, "{ranges:?}");
+
+    let (mut track, _) = big_track(&server, "bbbbbb.flac", 1_000_000);
+    track.size += 1;
+    let path = cache.fetch(&device.catbox, &track).unwrap();
+    assert_eq!(fs::metadata(path).unwrap().len(), 1_000_000, "a wrong size");
+    server.state().files.clear();
+    let gone = cache.fetch(&device.catbox, &big_track(&server, "cccccc.flac", 9).0);
+    assert!(gone.is_ok());
+    let (track, _) = big_track(&server, "dddddd.flac", 1_000_000);
+    server.state().files.clear();
+    let error = cache.fetch(&device.catbox, &track).unwrap_err();
+    assert!(matches!(error, Error::NotFound(_)), "{error}");
+}
+
+#[test]
+fn the_track_that_plays_is_downloaded_first() {
+    use catbox_core::Downloader;
+    use std::io::Read;
+    use std::sync::Arc;
+
+    let server = FakeCatbox::start(HASH);
+    let device = Device::new(&server);
+    let (next, next_data) = big_track(&server, "aaaaaa.flac", 2_000_000);
+    let (played, played_data) = big_track(&server, "bbbbbb.flac", 2_000_000);
+    let cache = Arc::new(Cache::open(device.dir.path().join("tracks")).unwrap());
+    let downloader = Downloader::new(device.catbox.clone(), cache.clone());
+    server.state().speed = Some(500_000);
+
+    downloader.prefetch(&next);
+    let mut reader = downloader.open(&played, Arc::default()).unwrap();
+    // Asked for later, but nobody plays it.
+    downloader.prefetch(&next);
+    let mut data = Vec::new();
+    reader.read_to_end(&mut data).unwrap();
+    assert!(data == played_data);
+    assert!(cache.get(&next.file).is_none(), "it had to wait");
+
+    // The download is over, though its reader is still there.
+    let mut data = Vec::new();
+    let mut reader = downloader.open_behind(&next, Arc::default()).unwrap();
+    reader.read_to_end(&mut data).unwrap();
+    assert!(data == next_data);
+}

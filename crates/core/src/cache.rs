@@ -9,6 +9,7 @@ use std::time::SystemTime;
 use reqwest::StatusCode;
 
 use crate::media::hash_file;
+use crate::parts;
 use crate::{Catbox, Error, FileName, Result, Track};
 
 pub struct Cache {
@@ -30,21 +31,26 @@ impl Cache {
 
     /// Returns the cached track, downloading it first if needed.
     pub fn fetch(&self, catbox: &Catbox, track: &Track) -> Result<PathBuf> {
-        self.fetch_with(catbox, track, &mut |_| {})
+        self.fetch_with(catbox, track, &|| true, &mut |_| {})
     }
 
     /// Like [`fetch`](Self::fetch), reporting how many bytes of the file are
     /// in place. The number drops to zero if the download has to start over.
+    /// It pauses between parts of the file while `may_go` says no.
     pub(crate) fn fetch_with(
         &self,
         catbox: &Catbox,
         track: &Track,
+        may_go: &(dyn Fn() -> bool + Sync),
         progress: &mut dyn FnMut(u64),
     ) -> Result<PathBuf> {
         if let Some(path) = self.get(&track.file) {
             return Ok(path);
         }
-        let part = self.download(catbox, &track.file, progress)?;
+        let part = match self.download_parts(catbox, track, may_go, progress)? {
+            Some(part) => part,
+            None => self.download(catbox, &track.file, progress)?,
+        };
         let (sha256, _) = hash_file(&part)?;
         if sha256 != track.sha256 {
             remove_if_exists(&part)?;
@@ -133,6 +139,44 @@ impl Cache {
             files.push((meta.modified().ok(), meta.len(), name));
         }
         Ok(files)
+    }
+
+    /// Over several connections. Returns nothing if that is not worth it, or
+    /// not possible.
+    fn download_parts(
+        &self,
+        catbox: &Catbox,
+        track: &Track,
+        may_go: &(dyn Fn() -> bool + Sync),
+        progress: &mut dyn FnMut(u64),
+    ) -> Result<Option<PathBuf>> {
+        let part = self.part_path(&track.file);
+        let mut total = fs::metadata(&part).map_or(0, |m| m.len());
+        if total + parts::WORTH > track.size {
+            return Ok(None);
+        }
+        progress(total);
+        let mut out = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(&part)
+            .map_err(|e| Error::file(&part, e))?;
+        out.seek(SeekFrom::Start(total))
+            .map_err(|e| Error::file(&part, e))?;
+        let range = (total, track.size);
+        let result = parts::download(catbox, &track.file, range, may_go, &mut |data| {
+            out.write_all(data).map_err(|e| Error::file(&part, e))?;
+            total += data.len() as u64;
+            progress(total);
+            Ok(())
+        });
+        match result {
+            Err(Error::UnexpectedResponse(_)) => return Ok(None),
+            other => other?,
+        }
+        out.sync_all().map_err(|e| Error::file(&part, e))?;
+        Ok(Some(part))
     }
 
     fn download(

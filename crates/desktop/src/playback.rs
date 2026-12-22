@@ -222,7 +222,8 @@ impl Playback {
             .set_next(item.map(|(_, (_, item))| item.with_gapless(gapless)));
         // Two ahead, so that skipping forward is instant as well.
         if let (Some(downloader), Some(next)) = (&self.downloader, next) {
-            for p in [Some(next), self.queue.after(next, true)]
+            // The last one asked for comes first.
+            for p in [self.queue.after(next, true), Some(next)]
                 .into_iter()
                 .flatten()
             {

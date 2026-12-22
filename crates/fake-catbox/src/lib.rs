@@ -17,6 +17,8 @@ pub struct State {
     pub calls: Vec<(String, String)>,
     /// `Range` headers received.
     pub ranges: Vec<String>,
+    /// Bytes a second that each connection gets of a file, if limited.
+    pub speed: Option<usize>,
     /// Request types that answer 503, while the request may still be applied.
     pub failing: Vec<Failure>,
     counter: u32,
@@ -114,20 +116,42 @@ fn serve_file(request: Request, state: &mut State, name: &str) {
     };
     let start: usize = range
         .strip_prefix("bytes=")
-        .and_then(|r| r.strip_suffix('-'))
-        .and_then(|r| r.parse().ok())
+        .and_then(|r| r.split_once('-'))
+        .and_then(|(start, _)| start.parse().ok())
         .expect("bytes=N-");
+    let end = range.split_once('-').and_then(|(_, end)| end.parse().ok());
+    let end = end.map_or(data.len(), |last: usize| data.len().min(last + 1));
     state.ranges.push(range);
     let _ = if start >= data.len() {
         request.respond(Response::from_string("").with_status_code(416))
     } else {
-        let content_range = format!("bytes {start}-{}/{}", data.len() - 1, data.len());
-        request.respond(
-            Response::from_data(&data[start..])
-                .with_status_code(206)
-                .with_header(Header::from_bytes("Content-Range", content_range).unwrap()),
-        )
+        let content_range = format!("bytes {start}-{}/{}", end - 1, data.len());
+        let header = Header::from_bytes("Content-Range", content_range).unwrap();
+        let slow = Slow {
+            data: std::io::Cursor::new(data[start..end].to_vec()),
+            speed: state.speed,
+        };
+        let response = Response::new(206.into(), vec![header], slow, Some(end - start), None);
+        // Others are served meanwhile.
+        std::thread::spawn(move || request.respond(response));
+        Ok(())
     };
+}
+
+struct Slow {
+    data: std::io::Cursor<Vec<u8>>,
+    speed: Option<usize>,
+}
+
+impl std::io::Read for Slow {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let most = buffer.len().min(8 * 1024);
+        let n = self.data.read(&mut buffer[..most])?;
+        if let Some(speed) = self.speed {
+            std::thread::sleep(std::time::Duration::from_secs_f64(n as f64 / speed as f64));
+        }
+        Ok(n)
+    }
 }
 
 fn api(

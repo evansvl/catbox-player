@@ -237,17 +237,34 @@ impl Catbox {
     /// Opens a file for reading from `offset`. The caller must check the status:
     /// 206 continues from the offset, 200 starts over.
     pub(crate) fn open_file(&self, file: &FileName, offset: u64) -> Result<Response> {
-        let range = (offset > 0).then_some(offset);
+        let range = (offset > 0).then(|| format!("bytes={offset}-"));
         self.get(&self.file_url(file), range, file.as_str())
     }
 
-    fn get(&self, url: &str, offset: Option<u64>, what: &str) -> Result<Response> {
-        let mut request = self
-            .http
-            .get(url)
-            .timeout(Duration::from_secs(60 + MAX_FILE_SIZE / MIN_SPEED));
-        if let Some(offset) = offset {
-            request = request.header(RANGE, format!("bytes={offset}-"));
+    /// Opens the bytes from `start` to before `end`. The caller must check the
+    /// status, as for [`open_file`](Self::open_file).
+    pub(crate) fn open_part(&self, file: &FileName, start: u64, end: u64) -> Result<Response> {
+        let range = format!("bytes={start}-{}", end - 1);
+        // A connection that hangs should not hold up the music for long.
+        let timeout = Duration::from_secs(15 + (end - start) / (MIN_SPEED / 2));
+        self.get_within(&self.file_url(file), Some(range), file.as_str(), timeout)
+    }
+
+    fn get(&self, url: &str, range: Option<String>, what: &str) -> Result<Response> {
+        let timeout = Duration::from_secs(60 + MAX_FILE_SIZE / MIN_SPEED);
+        self.get_within(url, range, what, timeout)
+    }
+
+    fn get_within(
+        &self,
+        url: &str,
+        range: Option<String>,
+        what: &str,
+        timeout: Duration,
+    ) -> Result<Response> {
+        let mut request = self.http.get(url).timeout(timeout);
+        if let Some(range) = range {
+            request = request.header(RANGE, range);
         }
         let response = request.send()?;
         match response.status() {

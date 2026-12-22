@@ -4,13 +4,14 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::Duration;
 
 use crate::cache::Cache;
 use crate::media::{Embedded, read_embedded, tags_end};
+use crate::parts::TURN;
 use crate::{Catbox, Error, FileName, Track};
 
 const ATTEMPTS: u32 = 4;
@@ -25,12 +26,30 @@ struct Inner {
     catbox: Catbox,
     cache: Arc<Cache>,
     active: Mutex<HashMap<FileName, Arc<Progress>>>,
+    requests: AtomicU64,
+}
+
+impl Inner {
+    fn active(&self) -> MutexGuard<'_, HashMap<FileName, Arc<Progress>>> {
+        self.active.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// What is being played comes first, then what was asked for last. They do
+    /// not share the connection, as it may be just enough for one.
+    fn is_first(&self, progress: &Progress) -> bool {
+        let rank = progress.rank();
+        self.active().values().all(|other| other.rank() <= rank)
+    }
 }
 
 #[derive(Default)]
 struct Progress {
     state: Mutex<State>,
     changed: Condvar,
+    /// How many readers play it.
+    players: AtomicUsize,
+    /// The number of the last request for it.
+    request: AtomicU64,
 }
 
 #[derive(Default)]
@@ -40,6 +59,11 @@ struct State {
 }
 
 impl Progress {
+    fn rank(&self) -> (bool, u64) {
+        let played = self.players.load(Ordering::Relaxed) > 0;
+        (played, self.request.load(Ordering::Relaxed))
+    }
+
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -57,6 +81,7 @@ impl Downloader {
                 catbox,
                 cache,
                 active: Mutex::default(),
+                requests: AtomicU64::default(),
             }),
         }
     }
@@ -65,16 +90,28 @@ impl Downloader {
         &self.inner.cache
     }
 
-    /// Starts downloading a track unless it is cached or on its way.
+    /// Starts downloading a track unless it is cached or on its way. It waits
+    /// for those that are played and for later requests.
     pub fn prefetch(&self, track: &Track) {
         if self.inner.cache.get(&track.file).is_none() {
             self.start(track);
         }
     }
 
-    /// Opens a track for reading, downloading it if needed. Reads wait for data
-    /// that is not there yet; setting `cancel` makes them fail instead.
+    /// Opens a track to play it, downloading it before all others if needed.
+    /// Reads wait for data that is not there yet; setting `cancel` makes them
+    /// fail instead.
     pub fn open(&self, track: &Track, cancel: Arc<AtomicBool>) -> io::Result<TrackReader> {
+        let mut reader = self.open_behind(track, cancel)?;
+        if let Source::Downloading { progress, .. } = &reader.source {
+            progress.players.fetch_add(1, Ordering::Relaxed);
+            reader.plays = true;
+        }
+        Ok(reader)
+    }
+
+    /// Opens a track to look into it. Its download lets others go first.
+    pub fn open_behind(&self, track: &Track, cancel: Arc<AtomicBool>) -> io::Result<TrackReader> {
         if let Some(path) = self.inner.cache.get(&track.file) {
             self.inner.cache.touch(&track.file);
             let file = File::open(path)?;
@@ -83,6 +120,7 @@ impl Downloader {
                 source: Source::Ready(file),
                 position: 0,
                 cancel,
+                plays: false,
             });
         }
         Ok(TrackReader {
@@ -94,6 +132,7 @@ impl Downloader {
             },
             position: 0,
             cancel,
+            plays: false,
         })
     }
 
@@ -127,22 +166,21 @@ impl Downloader {
     }
 
     fn start(&self, track: &Track) -> Arc<Progress> {
-        let mut active = self.inner.active.lock().unwrap_or_else(|e| e.into_inner());
+        let request = self.inner.requests.fetch_add(1, Ordering::Relaxed);
+        let mut active = self.inner.active();
         if let Some(progress) = active.get(&track.file) {
+            progress.request.store(request, Ordering::Relaxed);
             return progress.clone();
         }
         let progress = Arc::new(Progress::default());
+        progress.request.store(request, Ordering::Relaxed);
         active.insert(track.file.clone(), progress.clone());
         let (inner, track, shared) = (self.inner.clone(), track.clone(), progress.clone());
         thread::spawn(move || {
             let result = download(&inner, &track, &shared);
             // Out of the table first, so that a reader seeing the failure can
             // start a new download.
-            inner
-                .active
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&track.file);
+            inner.active().remove(&track.file);
             shared.update(|s| s.finished = Some(result.map_err(|e| e.to_string())));
         });
         progress
@@ -152,11 +190,15 @@ impl Downloader {
 fn download(inner: &Inner, track: &Track, progress: &Progress) -> Result<(), Error> {
     let mut attempt = 1;
     loop {
-        let result = inner
-            .cache
-            .fetch_with(&inner.catbox, track, &mut |available| {
-                progress.update(|s| s.available = available)
-            });
+        while !inner.is_first(progress) {
+            thread::sleep(TURN);
+        }
+        let result = inner.cache.fetch_with(
+            &inner.catbox,
+            track,
+            &|| inner.is_first(progress),
+            &mut |available| progress.update(|s| s.available = available),
+        );
         match result {
             Err(error) if error.is_transient() && attempt < ATTEMPTS => {
                 thread::sleep(Duration::from_millis(500 << attempt));
@@ -173,6 +215,16 @@ pub struct TrackReader {
     len: u64,
     position: u64,
     cancel: Arc<AtomicBool>,
+    /// Counts as a player of the download.
+    plays: bool,
+}
+
+impl Drop for TrackReader {
+    fn drop(&mut self) {
+        if let (true, Source::Downloading { progress, .. }) = (self.plays, &self.source) {
+            progress.players.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
 }
 
 enum Source {

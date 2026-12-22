@@ -216,7 +216,7 @@ fn examine(request: &Request) -> Option<Loudness> {
     if !request.wait_for_download && downloader.cache().get(&track.file).is_none() {
         return None;
     }
-    let open = || downloader.open(track, Arc::default()).ok();
+    let open = || downloader.open_behind(track, Arc::default()).ok();
     if let Some(tagged) = read_loudness(open()?) {
         return Some(tagged);
     }

@@ -14,6 +14,7 @@ pub mod lyrics;
 pub mod media;
 pub mod model;
 mod names;
+mod parts;
 pub mod plays;
 mod store;
 pub mod sync;

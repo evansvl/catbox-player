@@ -1834,7 +1834,7 @@ impl App {
         let cover_file = self.cover_file.clone();
         std::thread::spawn(move || {
             let embedded = downloader
-                .open(&track, Arc::default())
+                .open_behind(&track, Arc::default())
                 .ok()
                 .and_then(read_embedded)
                 .unwrap_or_default();
