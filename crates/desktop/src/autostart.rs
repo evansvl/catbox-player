@@ -53,7 +53,11 @@ mod system {
         if let Some(dir) = file.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let program = std::env::current_exe()?;
+        // An AppImage runs from a folder that is another one each time.
+        let program = match std::env::var_os("APPIMAGE") {
+            Some(image) => PathBuf::from(image),
+            None => std::env::current_exe()?,
+        };
         let text = format!(
             "[Desktop Entry]\nType=Application\nName=Catbox Player\nExec=\"{}\" {}\n",
             program.display(),

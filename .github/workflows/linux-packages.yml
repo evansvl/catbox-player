@@ -1,0 +1,25 @@
+name: Linux packages
+# A tag such as linux-v0.2.0 adds packages for Linux to the release v0.2.0,
+# which is there already. Files it has are left as they are.
+on:
+  push:
+    tags: ["linux-v*"]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag must match the version in Cargo.toml
+        run: grep -qx "version = \"${GITHUB_REF_NAME#linux-v}\"" Cargo.toml
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev libfontconfig-dev squashfs-tools
+      - run: cargo test --workspace --locked
+      - run: cargo build --release --locked -p catbox-desktop -p catbox-cli
+      - run: |
+          installer/linux/package.sh "${GITHUB_REF_NAME#linux-v}"
+          rm target/installer/*.tar.gz
+          gh release upload "${GITHUB_REF_NAME#linux-}" target/installer/*

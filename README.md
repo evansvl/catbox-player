@@ -30,7 +30,7 @@ MP3, FLAC, Ogg Vorbis, Opus, AAC/M4A, WAV and AIFF all play.
 
 ## Get started
 
-1. **Download** the player from the [releases](https://github.com/evansvl/catbox-player/releases/latest) page. On Windows, take `catbox-player-setup.exe`; there is an archive for Linux.
+1. **Download** the player from the [releases](https://github.com/evansvl/catbox-player/releases/latest) page. On Windows, take `catbox-player-setup.exe`; for Linux, see [below](#linux).
 2. **Make an account** on [catbox.moe](https://catbox.moe), if you have none, and copy the `userhash` from its Manage Account page.
 3. **Paste it** into the player and drop your music on the window. That's it.
 
@@ -41,6 +41,18 @@ For another computer, choose "Connect a device" in the menu and enter the code t
 
 > [!IMPORTANT]
 > Your `userhash` and the code for another device are as good as a password. Don't show them to anyone.
+
+### Linux
+
+| System | File | How to install |
+|---|---|---|
+| Debian 12, Ubuntu 22.04, Mint 21 or newer | `.deb` | `sudo apt install ./catbox-player-linux-x64.deb` |
+| Fedora | `.rpm` | `sudo dnf install ./catbox-player-linux-x64.rpm` |
+| openSUSE Tumbleweed | `.rpm` | `sudo zypper install --allow-unsigned-rpm ./catbox-player-linux-x64.rpm` |
+| Arch, Manjaro | `.pkg.tar.zst` | `sudo pacman -U catbox-player-linux-x64.pkg.tar.zst` |
+| Others | `.AppImage` | `chmod +x catbox-player-linux-x64.AppImage`, then open it |
+
+They need a 64-bit Intel or AMD processor. The packages also bring the [command line tool](https://github.com/evansvl/catbox-player/wiki/Command-line-tool).
 
 ## Looks
 

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Catbox Player
+GenericName=Music Player
+Comment=Your music on catbox.moe
+Exec=catbox-player-desktop
+Icon=catbox-player
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+Keywords=music;player;catbox;lyrics;
+StartupWMClass=catbox-player

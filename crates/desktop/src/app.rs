@@ -203,6 +203,8 @@ pub fn run(dir: &Path, endpoints: Endpoints, hidden: bool) -> Result<()> {
     let _ = std::fs::remove_file(&wake);
 
     let ui = AppWindow::new()?;
+    // Finds the name and icon in the menu entry on Linux.
+    let _ = slint::set_xdg_app_id("catbox-player");
     let windows = Windows::new()?;
     let tray = Tray::new()?;
     let cache = Arc::new(Cache::open(dir.join("tracks"))?);
