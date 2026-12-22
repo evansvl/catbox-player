@@ -108,6 +108,22 @@ impl Queue {
         }
     }
 
+    /// Puts entries before another, in the order they have. The current one stays.
+    pub fn rearrange(&mut self, positions: &[usize], before: usize) {
+        let current = self.position;
+        let moved: Vec<usize> = positions.iter().copied().filter(|p| *p > current).collect();
+        let all: Vec<usize> = (0..self.order.len()).collect();
+        let target = all.get(before.max(current + 1));
+        let order = reordered(&all, &moved, target);
+        self.order = order.into_iter().map(|p| self.order[p]).collect();
+        if !self.shuffle {
+            // The order was made by hand, so it is the one to come back to.
+            let tracks = self.order.iter().map(|&i| self.tracks[i].clone());
+            self.tracks = tracks.collect();
+            self.order = (0..self.tracks.len()).collect();
+        }
+    }
+
     pub fn shuffle(&self) -> bool {
         self.shuffle
     }
@@ -131,6 +147,19 @@ impl Queue {
             fastrand::shuffle(&mut self.order[1..]);
         }
     }
+}
+
+/// `list` with `moved` put before an item, or at the end.
+pub fn reordered<T: PartialEq + Clone>(list: &[T], moved: &[T], before: Option<&T>) -> Vec<T> {
+    let at = before.and_then(|b| list.iter().position(|item| item == b));
+    let (head, tail) = list.split_at(at.unwrap_or(list.len()));
+    let stays = |item: &&T| !moved.contains(item);
+    let moving = list.iter().filter(|item| moved.contains(item));
+    let head = head.iter().filter(stays);
+    head.chain(moving)
+        .chain(tail.iter().filter(stays))
+        .cloned()
+        .collect()
 }
 
 #[cfg(test)]
@@ -193,6 +222,26 @@ mod tests {
         q.remove(3);
         q.set_shuffle(false);
         assert_eq!(q.current(), Some(&name(2)));
+        assert!(q.is_valid());
+    }
+
+    #[test]
+    fn entries_can_be_moved_but_not_before_the_current_one() {
+        assert_eq!(reordered(&[1, 2, 3, 4], &[1, 3], Some(&3)), [2, 1, 3, 4]);
+        assert_eq!(reordered(&[1, 2, 3, 4], &[1, 2], None), [3, 4, 1, 2]);
+        let mut q = queue(5, 1);
+        q.rearrange(&[1, 3, 4], 0);
+        let names = |q: &Queue| {
+            (0..q.len())
+                .map(|p| q.at(p).unwrap().clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&q), [0, 1, 3, 4, 2].map(name));
+        assert_eq!(q.current(), Some(&name(1)));
+        // Shuffling and back brings the new order.
+        q.set_shuffle(true);
+        q.set_shuffle(false);
+        assert_eq!(names(&q), [0, 1, 3, 4, 2].map(name));
         assert!(q.is_valid());
     }
 

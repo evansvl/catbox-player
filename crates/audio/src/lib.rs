@@ -3,7 +3,7 @@
 //! An engine thread decodes, resamples to the device rate and fills a ring
 //! buffer about a second long. The device callback only copies from that buffer,
 //! so it never blocks or allocates. Consecutive tracks go into the buffer back
-//! to back, which is what makes playback gapless.
+//! to back, which is what makes playback gapless, or overlap if that is wanted.
 
 mod decode;
 mod engine;
@@ -73,6 +73,8 @@ pub struct Item {
     pub id: u64,
     extension: String,
     open: Arc<Opener>,
+    length: Duration,
+    gapless: bool,
     level: Level,
     cancel: Arc<AtomicBool>,
 }
@@ -89,6 +91,8 @@ impl Item {
             id,
             extension: extension.into(),
             open: Arc::new(open),
+            length: Duration::ZERO,
+            gapless: false,
             level: Level::new(1.0),
             cancel: Arc::default(),
         }
@@ -96,6 +100,16 @@ impl Item {
 
     pub fn with_level(self, level: Level) -> Self {
         Self { level, ..self }
+    }
+
+    /// Needed for the item to fade into the next one.
+    pub fn with_length(self, length: Duration) -> Self {
+        Self { length, ..self }
+    }
+
+    /// Has it follow the item before without an overlap, as on an album.
+    pub fn with_gapless(self, gapless: bool) -> Self {
+        Self { gapless, ..self }
     }
 
     fn cancelled(&self) -> bool {
@@ -181,6 +195,12 @@ impl Player {
     /// 0.0 to 1.0, on a scale that sounds even.
     pub fn set_volume(&self, volume: f32) {
         self.shared.set_gain(volume.clamp(0.0, 1.0).powi(3));
+    }
+
+    /// Has the end of each item overlap with the start of the next. Zero turns
+    /// that off.
+    pub fn set_crossfade(&self, length: Duration) {
+        self.shared.set_crossfade(length);
     }
 
     /// Boosts or cuts each of [`FREQUENCIES`] by this many dB. The whole gets

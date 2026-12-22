@@ -66,8 +66,7 @@ impl Cache {
     /// downloaded to be played. Only while there is room within `max_bytes`:
     /// a big upload must not push out what is being listened to.
     pub fn add_local(&self, source: &Path, track: &Track, max_bytes: u64) -> Result<bool> {
-        let used: u64 = self.files()?.iter().map(|(_, size, _)| size).sum();
-        if used + track.size > max_bytes || self.get(&track.file).is_some() {
+        if self.used()? + track.size > max_bytes || self.get(&track.file).is_some() {
             return Ok(false);
         }
         let part = self.part_path(&track.file);
@@ -93,6 +92,11 @@ impl Cache {
         if let Ok(file) = OpenOptions::new().append(true).open(self.path(file)) {
             let _ = file.set_modified(SystemTime::now());
         }
+    }
+
+    /// Bytes taken up by complete tracks.
+    pub fn used(&self) -> Result<u64> {
+        Ok(self.files()?.iter().map(|(_, size, _)| size).sum())
     }
 
     /// Deletes least recently used tracks until the rest fit in `max_bytes`.

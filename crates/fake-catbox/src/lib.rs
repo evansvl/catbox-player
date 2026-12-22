@@ -202,6 +202,17 @@ fn apply(
             state.albums.insert(short.clone(), names);
             (200, format!("{url}/c/{short}"))
         }
+        "editalbum" => match state.albums.get_mut(short) {
+            Some(album) => {
+                *album = names;
+                (200, format!("{url}/c/{short}"))
+            }
+            None => refuse("No album found for user specified."),
+        },
+        "deletealbum" => match state.albums.remove(short) {
+            Some(_) => (200, String::new()),
+            None => refuse("No album found for user specified."),
+        },
         "addtoalbum" | "removefromalbum" => {
             let Some(album) = state.albums.get_mut(short) else {
                 return refuse("No album found for user specified.");

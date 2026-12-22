@@ -100,25 +100,58 @@ impl Catbox {
     }
 
     /// Returns the album's short id.
-    pub fn create_album(&self, title: &str, description: &str, file: &FileName) -> Result<String> {
+    pub fn create_album(
+        &self,
+        title: &str,
+        description: &str,
+        files: &[FileName],
+    ) -> Result<String> {
         let form = self
             .form("createalbum")
             .text("title", title.to_owned())
             .text("desc", description.to_owned())
-            .text("files", file.to_string());
+            .text("files", names(files));
         let answer = self.call_default(form)?;
         parse_album_url(&answer).ok_or_else(|| Error::UnexpectedResponse(excerpt(&answer)))
     }
 
+    /// The public page of an album.
+    pub fn album_url(&self, album: &str) -> String {
+        format!("{}/c/{album}", self.endpoints.site)
+    }
+
+    /// Replaces all there is in an album.
+    pub fn edit_album(
+        &self,
+        album: &str,
+        title: &str,
+        description: &str,
+        files: &[FileName],
+    ) -> Result<()> {
+        let form = self
+            .form("editalbum")
+            .text("short", album.to_owned())
+            .text("title", title.to_owned())
+            .text("desc", description.to_owned())
+            .text("files", names(files));
+        self.call_default(form).map(drop)
+    }
+
+    /// Deletes an album but not the files in it.
+    pub fn delete_album(&self, album: &str) -> Result<()> {
+        let form = self.form("deletealbum").text("short", album.to_owned());
+        self.call_default(form).map(drop)
+    }
+
     pub fn add_to_album(&self, album: &str, file: &FileName) -> Result<()> {
-        self.edit_album("addtoalbum", album, file)
+        self.change_album("addtoalbum", album, file)
     }
 
     pub fn remove_from_album(&self, album: &str, file: &FileName) -> Result<()> {
-        self.edit_album("removefromalbum", album, file)
+        self.change_album("removefromalbum", album, file)
     }
 
-    fn edit_album(&self, reqtype: &'static str, album: &str, file: &FileName) -> Result<()> {
+    fn change_album(&self, reqtype: &'static str, album: &str, file: &FileName) -> Result<()> {
         let form = self
             .form(reqtype)
             .text("short", album.to_owned())
@@ -154,6 +187,17 @@ impl Catbox {
             }
             Ok(out)
         })
+    }
+
+    /// Reads up to this many bytes and leaves the rest of the file alone.
+    pub(crate) fn read_start(&self, file: &FileName, size: u64) -> Result<Vec<u8>> {
+        let response = self.get(&self.file_url(file), None, file.as_str())?;
+        let mut out = Vec::new();
+        response
+            .take(size)
+            .read_to_end(&mut out)
+            .map_err(Error::Interrupted)?;
+        Ok(out)
     }
 
     /// Opens a file for reading from `offset`. The caller must check the status:
@@ -243,6 +287,10 @@ pub fn parse_album_url(url: &str) -> Option<String> {
     Some(short.to_owned())
 }
 
+fn names(files: &[FileName]) -> String {
+    let names: Vec<&str> = files.iter().map(FileName::as_str).collect();
+    names.join(" ")
+}
 /// Collects links to `<files>/<name>` in page order. Thumbnails live one level
 /// deeper and are therefore not valid file names.
 fn parse_album_page(page: &str, files: &str) -> Vec<FileName> {

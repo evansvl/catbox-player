@@ -1,0 +1,26 @@
+// The icon near the clock. Its menu is the system's own.
+export component Tray inherits SystemTrayIcon {
+    in property <string> now;
+    in property <bool> playing;
+    callback open();
+    callback toggle();
+    callback next();
+    callback previous();
+    callback mini();
+    callback quit();
+    icon: @image-url("icon.png");
+    title: "Catbox Player";
+    tooltip: now == "" ? "Catbox Player" : now;
+    clicked => { root.open(); }
+
+    Menu {
+        MenuItem { title: root.playing ? "Pause" : "Play"; activated => { root.toggle(); } }
+        MenuItem { title: "Next"; activated => { root.next(); } }
+        MenuItem { title: "Previous"; activated => { root.previous(); } }
+        MenuSeparator { }
+        MenuItem { title: "Open player"; activated => { root.open(); } }
+        MenuItem { title: "Mini player"; activated => { root.mini(); } }
+        MenuSeparator { }
+        MenuItem { title: "Quit"; activated => { root.quit(); } }
+    }
+}

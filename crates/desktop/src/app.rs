@@ -1,13 +1,21 @@
 //! Connects the interface to the library, the worker and playback. Lives on the
 //! interface thread.
 
+mod extras;
+mod listening;
+mod selection;
+mod tabs;
+mod tiles;
+
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use catbox_audio::{BANDS, Event};
@@ -21,16 +29,32 @@ use slint::{
 };
 use souvlaki::{MediaControlEvent, SeekDirection};
 
+use self::listening::Listening;
+use self::tiles::{CoverJob, Group, Tile};
+use crate::discord::{self, Discord, Playing};
 use crate::leveling::{Gains, Measurer, Mode};
-use crate::looks::{self, Look, Looks};
+use crate::looks::{self, Frame, Look, Looks};
 use crate::media_keys::MediaKeys;
 use crate::playback::{Change, Playback};
 use crate::queue::{Queue, Repeat};
-use crate::style::{self, Accent, Action, AlbumTitles, Shortcut, Style, Wallpaper};
+use crate::style::{self, Accent, Action, AlbumTitles, Blur, Shortcut, Style, Wallpaper};
+use crate::update::Release;
+use crate::windows::Windows;
 use crate::worker::{self, Job, Update};
-use crate::{AppWindow, FoundRow, LyricLine, Page, PlaylistRow, TrackRow, View};
+use crate::{AppWindow, FoundRow, LyricLine, Page, PlaylistRow, TrackRow, Tray, View};
 
-pub const CACHE_LIMIT: u64 = 5 * 1024 * 1024 * 1024;
+const GB: u64 = 1024 * 1024 * 1024;
+/// How much of the downloaded music may be kept, to choose from.
+const CACHE_LIMITS: [(&str, u64); 6] = [
+    ("1 GB", GB),
+    ("2.5 GB", GB * 5 / 2),
+    ("5 GB", 5 * GB),
+    ("10 GB", 10 * GB),
+    ("25 GB", 25 * GB),
+    ("No limit", u64::MAX),
+];
+const USUAL_CACHE_LIMIT: usize = 1;
+static CACHE_LIMIT: AtomicU64 = AtomicU64::new(CACHE_LIMITS[USUAL_CACHE_LIMIT].1);
 /// Quiet time after an edit before it is sent, so that a series goes at once.
 const SYNC_DELAY: Duration = Duration::from_secs(5);
 const SYNC_INTERVAL: Duration = Duration::from_secs(10 * 60);
@@ -41,6 +65,8 @@ const LYRICS_LEAD: Duration = Duration::from_millis(200);
 const LOOK_INTERVAL: Duration = Duration::from_secs(1);
 const LOOK_SAVE_DELAY: Duration = Duration::from_millis(400);
 const SEEK_STEP: Duration = Duration::from_secs(5);
+/// How soon a second start is noticed.
+const WAKE_INTERVAL: Duration = Duration::from_millis(300);
 
 /// Gains in dB from low to high. The last entry is for anything else.
 const PRESETS: [(&str, [f32; BANDS]); 9] = [
@@ -71,6 +97,10 @@ thread_local! {
     static APP: RefCell<Option<Rc<App>>> = const { RefCell::new(None) };
 }
 
+pub fn cache_limit() -> u64 {
+    CACHE_LIMIT.load(Ordering::Relaxed)
+}
+
 /// Runs something with the app on the interface thread, from any thread.
 fn post(action: impl FnOnce(&Rc<App>) + Send + 'static) {
     // Fails only when the interface is already gone.
@@ -83,12 +113,32 @@ fn post(action: impl FnOnce(&Rc<App>) + Send + 'static) {
 
 pub struct App {
     ui: AppWindow,
+    windows: Windows,
+    tray: Tray,
+    endpoints: Endpoints,
     library: RefCell<Library>,
     playback: RefCell<Playback>,
     media_keys: RefCell<MediaKeys>,
     jobs: Sender<Job>,
     cache: Arc<Cache>,
     account: RefCell<Option<Account>>,
+    /// The rows on screen, and where a series chosen with Shift begins.
+    tracks: RefCell<Rc<VecModel<TrackRow>>>,
+    anchor: Cell<usize>,
+    /// Albums or artists on screen, and the one that was opened.
+    tiles: RefCell<Vec<Tile>>,
+    group: RefCell<Option<Group>>,
+    covers: RefCell<HashMap<Group, Image>>,
+    cover_jobs: Sender<CoverJob>,
+    listening: RefCell<Listening>,
+    discord: RefCell<Option<Discord>>,
+    shown_in_discord: RefCell<Option<Playing>>,
+    /// When the sleep timer stops the music.
+    sleep_at: Cell<Option<Instant>>,
+    /// Files dropped on the window that are not being uploaded yet.
+    dropped: RefCell<Vec<PathBuf>>,
+    drop_soon: Timer,
+    release: RefCell<Option<Release>>,
     /// Files behind the rows on screen; album titles have none.
     rows: RefCell<Vec<Option<FileName>>>,
     /// Queue positions behind the rows, while the queue is on screen.
@@ -125,13 +175,47 @@ pub struct App {
     progress: Timer,
 }
 
-pub fn run(dir: &Path, endpoints: Endpoints) -> Result<()> {
+pub fn run(dir: &Path, endpoints: Endpoints, hidden: bool) -> Result<()> {
+    // With two players on one library, each would undo what the other does. The
+    // second start only brings the first player back, maybe from the tray.
+    let (lock, wake) = (dir.join("lock"), dir.join("wake"));
+    let lock = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(lock)?;
+    if let Err(TryLockError::WouldBlock) = lock.try_lock() {
+        if !hidden {
+            std::fs::write(wake, "")?;
+        }
+        return Ok(());
+    }
+    let _ = std::fs::remove_file(&wake);
+
     let ui = AppWindow::new()?;
+    let windows = Windows::new()?;
+    let tray = Tray::new()?;
     let cache = Arc::new(Cache::open(dir.join("tracks"))?);
-    let jobs = worker::start(dir, endpoints, cache.clone(), |update| {
+    let jobs = worker::start(dir, endpoints.clone(), cache.clone(), |update| {
         post(move |app| app.on_update(update))
     })?;
+    let (cover_jobs, jobs_for_covers) = std::sync::mpsc::channel();
+    tiles::find_covers(dir, jobs_for_covers);
     let app = Rc::new(App {
+        tracks: RefCell::default(),
+        anchor: Cell::default(),
+        tiles: RefCell::default(),
+        group: RefCell::default(),
+        covers: RefCell::default(),
+        cover_jobs,
+        listening: RefCell::default(),
+        discord: RefCell::default(),
+        shown_in_discord: RefCell::default(),
+        sleep_at: Cell::default(),
+        dropped: RefCell::default(),
+        drop_soon: Timer::default(),
+        release: RefCell::default(),
         library: RefCell::new(Library::open(&dir.join("library.db"))?),
         playback: RefCell::new(Playback::new(|event| post(move |app| app.on_event(event)))),
         media_keys: RefCell::default(),
@@ -162,41 +246,72 @@ pub fn run(dir: &Path, endpoints: Endpoints) -> Result<()> {
         sync_soon: Timer::default(),
         sync_regularly: Timer::default(),
         progress: Timer::default(),
+        windows,
+        tray,
+        endpoints,
         ui,
     });
     app.connect();
     app.show_look(app.looks.current());
     app.restore_settings();
+    // "All music" may be hidden.
+    app.show_tabs();
+    app.choose_first_tab_but("");
     app.reload();
     APP.set(Some(app.clone()));
     app.send(Job::LoadAccount);
-    app.ui.show()?;
-    // The native window appears once the loop runs.
-    Timer::single_shot(Duration::ZERO, || {
-        post(|app| looks::shape_window(&app.style.borrow(), &app.ui));
+    app.accept_files();
+    if !hidden {
+        app.ui.show()?;
+        // The native window appears once the loop runs.
+        Timer::single_shot(Duration::ZERO, || {
+            post(|app| {
+                looks::shape_window(Frame::new(&app.style.borrow()), app.ui.window());
+            });
+        });
+        find_media_keys();
+    }
+    Timer::single_shot(Duration::from_secs(10), || post(|app| app.check_updates()));
+    let wake_check = Timer::default();
+    wake_check.start(slint::TimerMode::Repeated, WAKE_INTERVAL, move || {
+        if std::fs::remove_file(&wake).is_ok() {
+            post(|app| app.show_player());
+        }
     });
-    // The system panel needs the window to be on screen.
+    // Without a window the player goes on in the tray.
+    slint::run_event_loop_until_quit()?;
+    APP.set(None);
+    Ok(())
+}
+
+/// The system panel needs the window to be on screen, which takes a moment.
+fn find_media_keys() {
     Timer::single_shot(Duration::from_millis(200), || {
         post(|app| {
+            if app.media_keys.borrow().works() {
+                return;
+            }
             let keys = MediaKeys::new(app.ui.window(), |event| {
                 post(move |app| app.on_media_key(event));
             });
             *app.media_keys.borrow_mut() = keys;
+            // As if the track were new, so that the panel learns of it.
+            app.cover_of.borrow_mut().take();
             app.show_playback();
         });
     });
-    slint::run_event_loop()?;
-    APP.set(None);
-    Ok(())
 }
 
 impl App {
     fn connect(self: &Rc<Self>) {
         /// Registers a callback that holds the app weakly.
         macro_rules! on {
-            ($register:ident, |$app:ident $(, $arg:ident)*| $body:expr) => {{
+            ($register:ident, |$app:ident $(, $arg:ident)*| $body:expr) => {
+                on!(self.ui, $register, |$app $(, $arg)*| $body)
+            };
+            ($window:expr, $register:ident, |$app:ident $(, $arg:ident)*| $body:expr) => {{
                 let weak = Rc::downgrade(self);
-                self.ui.$register(move |$($arg),*| {
+                $window.$register(move |$($arg),*| {
                     if let Some($app) = weak.upgrade() {
                         $body;
                     }
@@ -214,16 +329,35 @@ impl App {
             app.reload();
         });
         on!(on_play, |app, row| app.play_row(row as usize));
-        on!(on_play_next, |app, file| app.enqueue(&file, true));
-        on!(on_add_to_queue, |app, file| app.enqueue(&file, false));
-        on!(on_take_out_of_queue, |app, row| {
-            let position = app.positions.borrow().get(row as usize).copied();
-            if let Some(position) = position {
-                app.control(|p, find| {
-                    p.queue.remove(position);
-                    p.refresh_next(find);
-                });
-            }
+        on!(on_select, |app, row, ctrl, shift| {
+            app.select(row as usize, ctrl, shift)
+        });
+        on!(on_select_all, |app| app.mark(|_, _| true));
+        on!(on_play_next, |app| app.enqueue_chosen(true));
+        on!(on_add_to_queue, |app| app.enqueue_chosen(false));
+        on!(on_like_chosen, |app| app.like_chosen());
+        on!(on_add_to_playlist, |app, id| app.add_chosen_to(&id));
+        on!(on_take_out, |app| app.take_out_chosen());
+        on!(on_remove_chosen, |app| app.remove_chosen());
+        on!(on_move_chosen, |app, before| {
+            app.move_chosen(before as usize)
+        });
+        on!(on_copy_links, |app| app.copy_links());
+        on!(on_open_tile, |app, tile| app.open_tile(tile as usize));
+        on!(on_play_all, |app, shuffled| app.play_all(shuffled));
+        on!(on_share_playlist, |app, id| app.send(Job::Share(id.into())));
+        on!(on_stop_sharing, |app, id| app.send(Job::Unshare {
+            id: id.into(),
+            remove: false,
+        }));
+        on!(on_toggle_full_screen, |app| app.toggle_full_screen());
+        on!(on_set_sleep, |app, minutes| app.set_sleep(minutes));
+        on!(on_install_update, |app| app.install_update());
+        on!(on_open_stats, |app| app.show_stats());
+        let stats = &self.windows.stats;
+        on!(stats, on_choose, |app, period| {
+            app.windows.stats.set_period(period);
+            app.fill_stats();
         });
         on!(on_window_button, |app, button| match button {
             0 => app.act(Action::Minimize),
@@ -236,42 +370,126 @@ impl App {
             app.remember("panel", &shown);
         });
         let weak = Rc::downgrade(self);
-        self.ui.on_key(move |text, ctrl, shift, alt| {
-            let app = weak.upgrade();
+        let on_key = move |text: slint::SharedString, ctrl, shift, alt| {
+            let app: Option<Rc<Self>> = weak.upgrade();
             app.is_some_and(|app| app.on_key(&text, ctrl, shift, alt))
-        });
-        self.ui.set_bands(ModelRc::from(self.bands.clone()));
+        };
+        self.ui.on_key(on_key.clone());
+        self.windows.mini.on_key(on_key);
+        let sound = &self.windows.sound;
+        sound.set_bands(ModelRc::from(self.bands.clone()));
         let names = PRESETS.iter().map(|(name, _)| (*name).into());
-        self.ui
-            .set_presets(ModelRc::new(names.collect::<VecModel<_>>()));
-        on!(on_set_leveling, |app, mode| {
-            app.set_leveling(mode, app.ui.get_preamp())
+        sound.set_presets(ModelRc::new(names.collect::<VecModel<_>>()));
+        on!(sound, on_set_crossfade, |app, seconds| {
+            app.set_crossfade(seconds);
+            app.remember("crossfade", &seconds);
         });
-        on!(on_set_preamp, |app, preamp| {
-            app.set_leveling(app.ui.get_leveling(), preamp)
+        on!(sound, on_set_leveling, |app, mode| {
+            app.set_leveling(mode, app.windows.sound.get_preamp())
         });
-        on!(on_set_equalizer, |app, on| {
+        on!(sound, on_set_preamp, |app, preamp| {
+            app.set_leveling(app.windows.sound.get_leveling(), preamp)
+        });
+        on!(sound, on_set_equalizer, |app, on| {
             app.set_equalizer(on, app.band_gains())
         });
-        on!(on_set_band, |app, band, gain| {
+        on!(sound, on_set_band, |app, band, gain| {
             let mut gains = app.band_gains();
             if let Some(band) = gains.get_mut(band as usize) {
                 *band = gain;
             }
             app.set_equalizer(true, gains);
         });
-        on!(on_choose_preset, |app, preset| {
+        on!(sound, on_choose_preset, |app, preset| {
             match PRESETS.get(preset as usize) {
                 Some((_, gains)) if !gains[0].is_nan() => app.set_equalizer(true, *gains),
                 _ => app.set_equalizer(true, app.band_gains()),
             }
         });
+        on!(on_open_sound, |app| app.act(Action::Sound));
+        on!(on_open_about, |app| app
+            .open(&app.windows.about, (380.0, 330.0)));
+        on!(on_open_settings, |app| app.show_settings());
+        on!(on_open_mini, |app| app.act(Action::Mini));
+        on!(on_quit, |app| app.quit());
+        let settings = &self.windows.settings;
+        settings.set_has_discord(discord::application().is_some());
+        on!(settings, on_toggle_tray, |app| {
+            let to_tray = !app.windows.settings.get_to_tray();
+            app.windows.settings.set_to_tray(to_tray);
+            app.remember("tray", &to_tray);
+        });
+        on!(settings, on_toggle_autostart, |app| {
+            app.set_autostart(!app.windows.settings.get_autostart())
+        });
+        on!(settings, on_toggle_discord, |app| {
+            let on = !app.windows.settings.get_discord();
+            app.set_discord(on);
+            app.remember("discord", &on);
+        });
+        on!(settings, on_toggle_updates, |app| {
+            let on = !app.windows.settings.get_updates();
+            app.windows.settings.set_updates(on);
+            app.remember("updates", &on);
+            app.check_updates();
+        });
+        on!(settings, on_toggle_auto_lyrics, |app| {
+            let automatic = !app.windows.settings.get_auto_lyrics();
+            app.windows.settings.set_auto_lyrics(automatic);
+            app.remember("auto_lyrics", &automatic);
+            if automatic {
+                app.find_missing_lyrics();
+            }
+        });
+        let names = CACHE_LIMITS.iter().map(|(name, _)| (*name).into());
+        settings.set_limits(ModelRc::new(names.collect::<VecModel<_>>()));
+        on!(settings, on_choose, |app, choice| {
+            if let Some((_, limit)) = CACHE_LIMITS.get(choice as usize) {
+                CACHE_LIMIT.store(*limit, Ordering::Relaxed);
+                app.windows.settings.set_limit(choice);
+                app.remember("cache_limit", limit);
+                app.trim_cache(*limit);
+            }
+        });
+        on!(settings, on_clear, |app| app.trim_cache(0));
+        on!(self.tray, on_open, |app| app.show_player());
+        on!(self.tray, on_mini, |app| app.show_mini());
+        on!(self.tray, on_quit, |app| app.quit());
+        on!(self.tray, on_toggle, |app| app.act(Action::PlayPause));
+        on!(self.tray, on_next, |app| app.act(Action::Next));
+        on!(self.tray, on_previous, |app| app.act(Action::Previous));
+        let mini = &self.windows.mini;
+        on!(mini, on_expand, |app| app.show_player());
+        on!(mini, on_close_player, |app| app.close());
+        on!(mini, on_toggle, |app| app.act(Action::PlayPause));
+        on!(mini, on_next, |app| app.act(Action::Next));
+        on!(mini, on_previous, |app| app.act(Action::Previous));
         on!(on_customize, |app| app.act(Action::Customize));
-        on!(on_look_edited, |app, text| {
+        let looks = &self.windows.looks;
+        on!(looks, on_edited, |app, text| {
             app.apply_look(&text);
             app.save_look_later();
         });
-        on!(on_choose_look, |app, row| {
+        looks.set_has_materials(cfg!(windows));
+        on!(looks, on_choose_material, |app, material| {
+            let blur = match material {
+                1 => "acrylic",
+                2 => "mica",
+                _ => "none",
+            };
+            let text = app.windows.looks.get_text();
+            let text = style::with_setting(&text, "window", "blur", blur);
+            // What suited the last one would not suit this one.
+            app.show_look(style::with_setting(&text, "window", "opacity", "auto"));
+            app.save_look();
+        });
+        on!(looks, on_choose_opacity, |app, opacity| {
+            let text = app.windows.looks.get_text();
+            let opacity = format!("{opacity:.2}");
+            app.show_look(style::with_setting(&text, "window", "opacity", &opacity));
+            app.save_look_later();
+        });
+        on!(looks, on_choose, |app, row| {
             let text = app
                 .look_list
                 .borrow()
@@ -281,7 +499,7 @@ impl App {
                 app.replace_look(&text);
             }
         });
-        on!(on_import_look, |_app| {
+        on!(looks, on_import, |_app| {
             std::thread::spawn(|| {
                 let dialog = rfd::FileDialog::new().add_filter("Look", &["conf", "txt"]);
                 if let Some(path) = dialog.pick_file() {
@@ -292,9 +510,9 @@ impl App {
                 }
             });
         });
-        on!(on_save_look, |app| {
+        on!(looks, on_save, |app| {
             let dir = app.looks.dir.clone();
-            let text = app.ui.get_look_text();
+            let text = app.windows.looks.get_text();
             std::thread::spawn(move || {
                 let _ = std::fs::create_dir_all(&dir);
                 let dialog = rfd::FileDialog::new()
@@ -310,21 +528,14 @@ impl App {
                 }
             });
         });
-        on!(on_toggle_auto_lyrics, |app| {
-            let automatic = !app.ui.get_auto_lyrics();
-            app.ui.set_auto_lyrics(automatic);
-            app.remember("auto_lyrics", &automatic);
-            if automatic {
-                app.find_missing_lyrics();
-            }
-        });
         on!(on_find_lyrics, |app, file| app.open_lyrics_search(&file));
-        on!(on_search_lyrics, |app, query| app.search_lyrics(&query));
-        on!(on_choose_lyrics, |app, row| {
+        let lyrics = &self.windows.lyrics;
+        on!(lyrics, on_search, |app, query| app.search_lyrics(&query));
+        on!(lyrics, on_choose, |app, row| {
             let text = app.found.borrow().get(row as usize).map(|f| f.text.clone());
             app.save_lyrics(text.as_deref());
         });
-        on!(on_remove_lyrics, |app| app.save_lyrics(None));
+        on!(lyrics, on_remove, |app| app.save_lyrics(None));
         on!(on_seek_to_line, |app, line| {
             let time = app.lyric_times.borrow().get(line as usize).copied();
             if let Some(time) = time {
@@ -380,49 +591,27 @@ impl App {
             let liked = library.is_liked(&file)?;
             library.set_liked(&file, !liked)
         }));
-        on!(on_add_to_playlist, |app, id, file| app.edit(|library| {
-            let file = file.parse()?;
-            if let Some(mut playlist) = playlist(library, &id)?
-                && !playlist.tracks.contains(&file)
-            {
-                playlist.tracks.push(file);
-                library.save_playlist(&playlist)?;
-            }
-            Ok(())
-        }));
-        on!(on_take_out_of_playlist, |app, row| {
-            let file = app.rows.borrow().get(row as usize).cloned().flatten();
-            let id = app.ui.get_playlist_id();
-            app.edit(|library| {
-                if let (Some(file), Some(mut playlist)) = (file, playlist(library, &id)?) {
-                    playlist.tracks.retain(|f| *f != file);
-                    library.save_playlist(&playlist)?;
-                }
-                Ok(())
-            });
+        on!(on_hide_tab, |app, id, selected| app.hide_tab(&id, selected));
+        on!(on_restore_tab, |app, id| app.restore_tab(&id));
+        on!(on_move_tab, |app, id, before| {
+            app.move_tab(&id, before as usize)
         });
         on!(on_create_playlist, |app, name| app.edit(|library| {
             library.create_playlist(name.trim()).map(drop)
         }));
         on!(on_remove_playlist, |app, id| {
             if app.ui.get_playlist_id() == id {
-                app.ui.set_view(View::All);
-                app.ui.set_playlist_id("".into());
+                app.choose_first_tab_but(&id);
             }
-            app.edit(|library| library.remove_playlist(&id));
-        });
-        on!(on_remove_track, |app, file| {
-            if app.is_current(&file) {
-                app.control(|p, find| {
-                    if p.is_playing() {
-                        p.next(find);
-                    } else {
-                        p.stop();
-                    }
+            let shared = playlist(&app.library.borrow(), &id);
+            if matches!(shared, Ok(Some(p)) if p.shared.is_some()) {
+                app.send(Job::Unshare {
+                    id: id.into(),
+                    remove: true,
                 });
+            } else {
+                app.edit(|library| library.remove_playlist(&id));
             }
-            app.edit(|library| library.remove_track(&file.parse()?));
-            app.control(|p, find| p.refresh_next(find));
         });
         on!(on_add_files, |app| app.choose(|dialog| dialog
             .add_filter(
@@ -448,7 +637,14 @@ impl App {
         let weak = Rc::downgrade(self);
         self.ui.window().on_close_requested(move || {
             if let Some(app) = weak.upgrade() {
-                app.save_session();
+                app.close();
+            }
+            CloseRequestResponse::HideWindow
+        });
+        let weak = Rc::downgrade(self);
+        self.windows.mini.window().on_close_requested(move || {
+            if let Some(app) = weak.upgrade() {
+                app.close();
             }
             CloseRequestResponse::HideWindow
         });
@@ -457,6 +653,7 @@ impl App {
             .start(slint::TimerMode::Repeated, SYNC_INTERVAL, move || {
                 if let Some(app) = weak.upgrade() {
                     app.sync_now();
+                    app.check_updates();
                 }
             });
         let weak = Rc::downgrade(self);
@@ -464,6 +661,8 @@ impl App {
             .start(slint::TimerMode::Repeated, PROGRESS_INTERVAL, move || {
                 if let Some(app) = weak.upgrade() {
                     app.show_progress();
+                    app.listen(true);
+                    app.check_sleep();
                 }
             });
         self.progress.stop();
@@ -489,17 +688,24 @@ impl App {
             self.bands.set_row_data(i, gain);
         }
         let preset = PRESETS.iter().position(|(_, preset)| *preset == gains);
-        self.ui
+        self.windows
+            .sound
             .set_preset(preset.unwrap_or(PRESETS.len() - 1) as i32);
-        self.ui.set_equalizer(on);
+        self.windows.sound.set_equalizer(on);
         let heard = if on { gains } else { [0.0; BANDS] };
         self.playback.borrow().set_equalizer(&heard);
         self.remember("equalizer", &(on, gains));
     }
 
+    fn set_crossfade(&self, seconds: i32) {
+        self.windows.sound.set_crossfade(seconds);
+        let length = Duration::from_secs(seconds.clamp(0, 12) as u64);
+        self.playback.borrow().set_crossfade(length);
+    }
+
     fn set_leveling(&self, mode: i32, preamp: f32) {
-        self.ui.set_leveling(mode);
-        self.ui.set_preamp(preamp);
+        self.windows.sound.set_leveling(mode);
+        self.windows.sound.set_preamp(preamp);
         self.leveling.set((Mode::from_number(mode), preamp));
         self.remember("leveling", &(mode, preamp));
         self.update_gains();
@@ -564,7 +770,7 @@ impl App {
     /// Shows a look, and its text in the editor.
     fn show_look(&self, text: String) {
         self.apply_look(&text);
-        self.ui.set_look_text(text.into());
+        self.windows.looks.set_text(text.into());
     }
 
     fn apply_look(&self, text: &str) {
@@ -574,8 +780,18 @@ impl App {
         if more > 0 {
             problems.push(format!("And {more} more"));
         }
-        self.ui.set_look_problems(problems.join("\n").into());
+        self.windows.looks.set_problems(problems.join("\n").into());
+        self.windows.looks.set_opacity_shown(style.window_opacity());
+        self.windows.looks.set_material(match style.blur {
+            Blur::None => 0,
+            Blur::Acrylic => 1,
+            Blur::Mica => 2,
+        });
         looks::apply(&style, &self.ui);
+        looks::shape_window(Frame::new(&style), self.ui.window());
+        self.windows.apply(&style);
+        #[cfg(windows)]
+        looks::color_menus(!style.is_light());
         let regroup = (self.style.borrow().album_titles == AlbumTitles::None)
             != (style.album_titles == AlbumTitles::None);
         *self.style.borrow_mut() = style;
@@ -597,6 +813,7 @@ impl App {
                 .unwrap_or(usual),
         };
         self.ui.set_accent(looks::color(accent));
+        self.windows.set_accent(looks::color(accent));
 
         let cover_of = match style.wallpaper {
             Wallpaper::Cover if picture.is_some() => self.cover_of.borrow().clone(),
@@ -632,7 +849,7 @@ impl App {
 
     /// Puts another look in place of the current one.
     fn replace_look(self: &Rc<Self>, text: &str) {
-        let old = self.ui.get_look_text();
+        let old = self.windows.looks.get_text();
         if let Err(error) = self.looks.keep(&old, !style::has_keys(text)) {
             // Better no change than a lost look.
             self.show_status(&format!("Cannot keep the current look: {error}"), true);
@@ -646,7 +863,9 @@ impl App {
     fn list_looks(&self) {
         let list = self.looks.list();
         let rows: Vec<_> = list.iter().map(looks::row).collect();
-        self.ui.set_looks(ModelRc::new(VecModel::from(rows)));
+        self.windows
+            .looks
+            .set_looks(ModelRc::new(VecModel::from(rows)));
         *self.look_list.borrow_mut() = list;
     }
 
@@ -662,7 +881,7 @@ impl App {
 
     fn save_look(&self) {
         self.look_save.stop();
-        if let Err(error) = self.looks.save_current(&self.ui.get_look_text()) {
+        if let Err(error) = self.looks.save_current(&self.windows.looks.get_text()) {
             self.show_status(&format!("Cannot save the look: {error}"), true);
         }
     }
@@ -671,7 +890,7 @@ impl App {
     fn check_look(&self) {
         if !self.look_save.running() {
             let text = self.looks.current();
-            if text != self.ui.get_look_text().as_str() {
+            if text != self.windows.looks.get_text().as_str() {
                 self.show_look(text);
             }
         }
@@ -717,20 +936,109 @@ impl App {
             Action::Lyrics => ui.invoke_toggle_panel(),
             Action::Customize => {
                 self.list_looks();
-                ui.invoke_toggle_customizing();
+                self.open(&self.windows.looks, (460.0, 620.0));
             }
-            Action::Sound => ui.set_page(Page::Sound),
+            Action::Sound => self.open(&self.windows.sound, (460.0, 520.0)),
             Action::Sync => self.sync_now(),
             Action::AllMusic => ui.invoke_show(View::All, "".into()),
             Action::Liked => ui.invoke_show(View::Liked, "".into()),
             Action::Queue => ui.invoke_show(View::Queue, "".into()),
             Action::Maximize => window.set_maximized(!window.is_maximized()),
             Action::Minimize => window.set_minimized(true),
-            Action::Close => {
-                self.save_session();
-                let _ = ui.hide();
-            }
+            Action::Mini if self.windows.mini.window().is_visible() => self.show_player(),
+            Action::Mini => self.show_mini(),
+            Action::FullScreen => self.toggle_full_screen(),
+            Action::Statistics => self.show_stats(),
+            Action::Settings => self.show_settings(),
+            Action::Close => self.close(),
+            Action::Quit => self.quit(),
         }
+    }
+
+    // Windows
+
+    /// Leaves the player in the tray, or ends it if that is not wanted.
+    fn close(&self) {
+        if !self.windows.settings.get_to_tray() {
+            self.quit();
+            return;
+        }
+        self.save_session();
+        self.windows.hide();
+        let _ = self.ui.hide();
+    }
+
+    fn quit(&self) {
+        self.listen(false);
+        self.write_listening();
+        self.save_session();
+        self.windows.hide();
+        let _ = self.ui.hide();
+        // Fails only when the loop has ended already.
+        let _ = slint::quit_event_loop();
+    }
+
+    /// The big player, from wherever it is now.
+    fn show_player(&self) {
+        self.save_mini();
+        self.windows.mini.invoke_leave();
+        self.windows.show(&self.ui);
+        find_media_keys();
+    }
+
+    /// The mini player in place of the big one.
+    fn show_mini(&self) {
+        self.save_session();
+        let place = self.library.borrow().setting("mini").ok().flatten();
+        self.windows.hide();
+        self.windows.open_mini(place, self.ui.window());
+        let _ = self.ui.hide();
+    }
+
+    fn save_mini(&self) {
+        let window = self.windows.mini.window();
+        if window.is_visible() {
+            let place = window.position();
+            self.remember("mini", &(place.x, place.y));
+        }
+    }
+
+    // Downloads
+
+    fn show_settings(&self) {
+        self.windows
+            .settings
+            .set_autostart(crate::autostart::is_on());
+        let storage = &self.windows.settings;
+        let limit = CACHE_LIMITS.iter().position(|(_, l)| *l == cache_limit());
+        storage.set_limit(limit.map_or(-1, |i| i as i32));
+        self.show_used();
+        self.open(storage, (460.0, 620.0));
+    }
+
+    fn show_used(&self) {
+        let used = self.cache.used().unwrap_or_default() as f64;
+        let text = match used / GB as f64 {
+            gb if gb >= 1.0 => format!("{gb:.1} GB"),
+            gb => format!("{:.0} MB", gb * 1024.0),
+        };
+        self.windows.settings.set_used(text.into());
+    }
+
+    /// Deletes downloads beyond the limit, but not the current track.
+    fn trim_cache(&self, limit: u64) {
+        let keep: Vec<_> = self.current_track().map(|t| t.file).into_iter().collect();
+        let cache = self.cache.clone();
+        std::thread::spawn(move || {
+            // What cannot be deleted now is tried again with the next track.
+            let _ = cache.trim(limit, &keep);
+            post(|app| app.show_used());
+        });
+    }
+
+    /// Opens one of the small windows, of this size at first.
+    fn open<T: ComponentHandle + 'static>(&self, window: &T, size: (f32, f32)) {
+        self.windows.open(window, size, self.ui.window());
     }
 
     fn set_volume(&self, value: f32) {
@@ -790,6 +1098,7 @@ impl App {
     }
 
     fn try_reload(&self) -> Result<()> {
+        let view = self.ui.get_view();
         let library = self.library.borrow();
         let all = library.tracks()?;
         let liked = library.liked()?;
@@ -801,14 +1110,19 @@ impl App {
         let query = self.ui.get_query();
         self.positions.borrow_mut().clear();
         let mut shown: Vec<Track> = match self.ui.get_view() {
-            View::All => all,
+            View::All | View::Albums | View::Artists => all,
+            View::Recent | View::Forgotten | View::Favorite => self.pick(all, view)?,
+            View::Group => {
+                let group = self.group.borrow();
+                let inside = |t: &Track| group.as_ref().is_some_and(|g| g.contains(t));
+                all.into_iter().filter(inside).collect()
+            }
             View::Liked => all
                 .into_iter()
                 .filter(|t| liked.contains(&t.file))
                 .collect(),
             View::Playlist => {
-                let by_file: std::collections::HashMap<_, _> =
-                    all.into_iter().map(|t| (t.file.clone(), t)).collect();
+                let by_file: HashMap<_, _> = all.into_iter().map(|t| (t.file.clone(), t)).collect();
                 let id = self.ui.get_playlist_id();
                 playlists
                     .iter()
@@ -818,8 +1132,7 @@ impl App {
                     .collect()
             }
             View::Queue => {
-                let by_file: std::collections::HashMap<_, _> =
-                    all.iter().map(|t| (&t.file, t)).collect();
+                let by_file: HashMap<_, _> = all.iter().map(|t| (&t.file, t)).collect();
                 let playback = self.playback.borrow();
                 let queue = &playback.queue;
                 let (positions, tracks) = (queue.position()..queue.len())
@@ -831,8 +1144,14 @@ impl App {
                 tracks
             }
         };
-        if self.ui.get_view() != View::Queue {
+        if view != View::Queue {
             shown.retain(|t| t.matches(&query));
+        }
+        let own_order = matches!(
+            view,
+            View::Queue | View::Recent | View::Forgotten | View::Favorite
+        );
+        if !own_order {
             sort(
                 &mut shown,
                 self.ui.get_sort(),
@@ -850,15 +1169,17 @@ impl App {
             )
             .into(),
         );
-        let grouped = matches!(self.ui.get_view(), View::All | View::Liked)
+        let grouped = matches!(view, View::All | View::Liked | View::Group)
             && self.ui.get_sort() == 0
             && self.style.borrow().album_titles != AlbumTitles::None
-            && worth_grouping(&shown);
+            && (worth_grouping(&shown) || view == View::Group);
+        // An album that was opened has its title above the list.
+        let one_album = view == View::Group && !self.ui.get_group_is_artist();
         let mut rows = Vec::with_capacity(shown.len());
         let mut files = Vec::with_capacity(shown.len());
         let mut previous = None;
         for track in &shown {
-            if grouped && previous.is_none_or(|p| !same_album(p, track)) {
+            if grouped && !one_album && previous.is_none_or(|p| !same_album(p, track)) {
                 rows.push(heading(track));
                 files.push(None);
             }
@@ -867,19 +1188,25 @@ impl App {
             previous = Some(track);
         }
         self.ui.set_grouped(grouped);
-        *self.rows.borrow_mut() = files;
-        self.ui.set_tracks(ModelRc::new(VecModel::from(rows)));
+        if matches!(view, View::Albums | View::Artists) {
+            self.show_rows(Vec::new(), Vec::new());
+            self.show_tiles(shown);
+        } else {
+            self.show_rows(rows, files);
+        }
         let playlists: Vec<PlaylistRow> = playlists
             .into_iter()
             .map(|p| PlaylistRow {
                 id: p.id.into(),
                 name: p.name.into(),
                 count: p.tracks.len() as i32,
+                shared: p.shared.is_some(),
             })
             .collect();
         self.ui
             .set_playlists(ModelRc::new(VecModel::from(playlists)));
         drop(library);
+        self.show_tabs();
         self.show_now();
         Ok(())
     }
@@ -904,6 +1231,10 @@ impl App {
                 self.measure_missing();
             }
             Update::NeedsSync => self.sync_later(),
+            Update::Shared(url) => {
+                self.ui.invoke_copy(url.into());
+                self.ui.set_notice("Link to the playlist copied".into());
+            }
             Update::Status(text) => {
                 // Work reports end without an ellipsis when done.
                 self.ui.set_busy(text.ends_with('…'));
@@ -936,10 +1267,10 @@ impl App {
         };
         let code = account.pair_code();
         if let Some(qr) = qr_image(&code) {
-            self.ui.set_pair_qr(qr);
+            self.windows.pair.set_qr(qr);
         }
-        self.ui.set_pair_code(code.into());
-        self.ui.set_page(Page::Pair);
+        self.windows.pair.set_code(code.into());
+        self.open(&self.windows.pair, (400.0, 440.0));
     }
 
     // Playback
@@ -1003,17 +1334,23 @@ impl App {
         });
     }
 
-    fn enqueue(&self, file: &str, next: bool) {
-        if let Ok(file) = file.parse() {
-            self.control(|p, find| {
-                if next {
-                    p.queue.play_next(file);
-                } else {
-                    p.queue.append(file);
-                }
-                p.refresh_next(find);
-            });
+    /// Everything on screen, from the start or in random order.
+    fn play_all(&self, shuffled: bool) {
+        let files: Vec<FileName> = self.rows.borrow().iter().flatten().cloned().collect();
+        if files.is_empty() {
+            return;
         }
+        let start = if shuffled {
+            fastrand::usize(..files.len())
+        } else {
+            0
+        };
+        self.control(|p, find| {
+            p.queue.set_shuffle(shuffled);
+            p.queue.replace(files, start);
+            p.play_at(p.queue.position(), find);
+        });
+        self.show_modes();
     }
 
     fn seek(&self, fraction: f32) {
@@ -1038,6 +1375,15 @@ impl App {
     fn on_event(&self, event: Event) {
         let mut change = Change::None;
         self.control(|p, find| change = p.handle(event, find));
+        match change {
+            Change::Track => self.begin_listening(),
+            Change::Stopped
+                if !self.playback.borrow().stops_after() && self.ui.get_sleep() == 0 =>
+            {
+                self.ui.set_sleep(-1);
+            }
+            _ => {}
+        }
         if let Change::Error(message) = change {
             self.show_status(&message, true);
         }
@@ -1062,10 +1408,7 @@ impl App {
                 SeekDirection::Forward => position + by,
                 SeekDirection::Backward => position.saturating_sub(by),
             }),
-            MediaControlEvent::Quit => {
-                self.save_session();
-                let _ = slint::quit_event_loop();
-            }
+            MediaControlEvent::Quit => self.quit(),
             _ => {}
         }
     }
@@ -1081,6 +1424,9 @@ impl App {
         let playing = self.playback.borrow().is_playing();
         let position = self.playback.borrow().position();
         self.ui.set_playing(playing);
+        self.windows.mini.set_playing(playing);
+        self.tray.set_playing(playing);
+        self.listen(playing);
         if playing {
             self.progress.restart();
         } else {
@@ -1091,15 +1437,15 @@ impl App {
         if *self.cover_of.borrow() != file {
             keys.show_track(track.as_ref(), None);
             self.load_cover(track.as_ref());
-            let keep: Vec<_> = file.iter().cloned().collect();
-            let cache = self.cache.clone();
-            std::thread::spawn(move || cache.trim(CACHE_LIMIT, &keep));
+            self.trim_cache(cache_limit());
             *self.cover_of.borrow_mut() = file;
+            self.begin_listening();
             self.show_lyrics();
             self.save_queue();
             self.measure_missing();
         }
         keys.show_state(track.is_none(), playing, position);
+        self.show_in_discord();
     }
 
     /// The panel at the bottom.
@@ -1107,6 +1453,15 @@ impl App {
         let track = self.current_track();
         let seconds = track.as_ref().map_or(0, |t| t.duration_ms / 1000);
         self.ui.set_now_seconds(seconds as i32);
+        let title = track.as_ref().map_or("", |t| &t.title);
+        let artist = track.as_ref().and_then(|t| t.artist.as_deref());
+        let artist = artist.unwrap_or_default();
+        self.windows.mini.set_song(title.into());
+        self.windows.mini.set_artist(artist.into());
+        self.tray.set_now(match artist {
+            "" => title.into(),
+            _ => format!("{title} – {artist}").into(),
+        });
         self.ui.set_now(track.map_or_else(TrackRow::default, |t| {
             let liked = self.library.borrow().is_liked(&t.file).unwrap_or(false);
             track_row(&t, liked)
@@ -1115,12 +1470,20 @@ impl App {
     }
 
     fn show_progress(&self) {
+        use slint::Model;
         let seconds = self.ui.get_now_seconds().max(1) as f32;
         let position = self.playback.borrow().position().as_secs_f32();
-        self.ui.set_progress((position / seconds).min(1.0));
+        let progress = (position / seconds).min(1.0);
+        self.ui.set_progress(progress);
+        self.windows.mini.set_progress(progress);
         let now = self.playback.borrow().position() + LYRICS_LEAD;
         let sung = self.lyric_times.borrow().partition_point(|t| *t <= now);
         self.ui.set_lyrics_line(sung as i32 - 1);
+        let line = sung.checked_sub(1);
+        let line = line.and_then(|i| self.ui.get_lyrics().row_data(i));
+        self.windows
+            .mini
+            .set_line(line.map(|l| l.text).unwrap_or_default());
     }
 
     // Lyrics
@@ -1154,7 +1517,7 @@ impl App {
         let Some(track) = self.current_track() else {
             return;
         };
-        if !self.ui.get_auto_lyrics() || self.ui.get_lyrics().row_count() > 0 {
+        if !self.windows.settings.get_auto_lyrics() || self.ui.get_lyrics().row_count() > 0 {
             return;
         }
         self.ui.set_lyrics_status("Looking for lyrics…".into());
@@ -1186,9 +1549,11 @@ impl App {
         let artist = track.artist.as_deref().unwrap_or_default();
         let query = format!("{} {artist}", track.title).trim().to_owned();
         let added = self.library.borrow().lyrics(&track.file);
-        self.ui.set_can_remove_lyrics(matches!(added, Ok(Some(_))));
-        self.ui.set_lyrics_query(query.as_str().into());
-        self.ui.set_page(Page::Lyrics);
+        self.windows
+            .lyrics
+            .set_can_remove(matches!(added, Ok(Some(_))));
+        self.windows.lyrics.set_query(query.as_str().into());
+        self.open(&self.windows.lyrics, (480.0, 440.0));
         *self.lyrics_for.borrow_mut() = Some(track);
         self.search_lyrics(&query);
     }
@@ -1204,7 +1569,7 @@ impl App {
             let result = Finder::new().and_then(|finder| finder.search(&query));
             post(move |app| {
                 // The text may have been changed and searched for again.
-                if app.ui.get_lyrics_query().trim() != query {
+                if app.windows.lyrics.get_query().trim() != query {
                     return;
                 }
                 match result {
@@ -1236,8 +1601,10 @@ impl App {
                 }
             })
             .collect();
-        self.ui.set_found(ModelRc::new(VecModel::from(rows)));
-        self.ui.set_found_status(status.into());
+        self.windows
+            .lyrics
+            .set_found(ModelRc::new(VecModel::from(rows)));
+        self.windows.lyrics.set_status(status.into());
         *self.found.borrow_mut() = found;
     }
 
@@ -1246,13 +1613,14 @@ impl App {
         let file = self.lyrics_for.borrow().as_ref().map(|t| t.file.clone());
         if let Some(file) = file {
             self.edit(|library| library.set_lyrics(&file, text));
-            self.ui.set_page(Page::None);
+            self.windows.lyrics.invoke_leave();
             self.show_lyrics();
         }
     }
 
     fn load_cover(&self, track: Option<&Track>) {
         self.ui.set_cover(Image::default());
+        self.windows.mini.set_cover(Image::default());
         self.embedded_lyrics.borrow_mut().take();
         self.ui.set_lyrics_status(Default::default());
         let downloader = self.playback.borrow().downloader.clone();
@@ -1292,7 +1660,9 @@ impl App {
             post(move |app| {
                 // Another track may have started meanwhile.
                 if app.cover_of.borrow().as_ref() == Some(&track.file) {
-                    app.ui.set_cover(Image::from_rgba8(pixels));
+                    let cover = Image::from_rgba8(pixels);
+                    app.windows.mini.set_cover(cover.clone());
+                    app.ui.set_cover(cover);
                     app.show_picture(&track.file, Some(small));
                     if saved {
                         let url = format!("file://{}", cover_file.display());
@@ -1311,6 +1681,7 @@ impl App {
         if self.cover_of.borrow().as_ref() == Some(file) {
             *self.picture.borrow_mut() = picture.map(Arc::new);
             self.color_from_cover();
+            self.show_backdrop();
         }
     }
 
@@ -1325,12 +1696,28 @@ impl App {
         }
         let shown = library.setting("panel").ok().flatten().unwrap_or(true);
         self.ui.set_show_panel(shown);
+        // Not every desktop on Linux has a place for the icon.
+        let to_tray = library.setting("tray").ok().flatten();
+        self.windows
+            .settings
+            .set_to_tray(to_tray.unwrap_or(cfg!(windows)));
+        if let Ok(Some(limit)) = library.setting("cache_limit") {
+            CACHE_LIMIT.store(limit, Ordering::Relaxed);
+        }
         let automatic = library.setting("auto_lyrics").ok().flatten();
-        self.ui.set_auto_lyrics(automatic.unwrap_or(false));
+        self.windows
+            .settings
+            .set_auto_lyrics(automatic.unwrap_or(false));
         if let Ok(Some((column, descending))) = library.setting("sort") {
             self.ui.set_sort(column);
             self.ui.set_sort_descending(descending);
         }
+        let updates = library.setting("updates").ok().flatten().unwrap_or(true);
+        // The fake server of the tests is not worth an update.
+        let real = self.endpoints.site == Endpoints::default().site;
+        self.windows.settings.set_updates(updates && real);
+        let discord = library.setting("discord").ok().flatten().unwrap_or(false);
+        let crossfade = library.setting("crossfade").ok().flatten().unwrap_or(0);
         let volume: f32 = library.setting("volume").ok().flatten().unwrap_or(1.0);
         let shuffle = library.setting("shuffle").ok().flatten().unwrap_or(false);
         let repeat: u8 = library.setting("repeat").ok().flatten().unwrap_or(0);
@@ -1341,6 +1728,8 @@ impl App {
         if let Some((on, gains)) = equalizer {
             self.set_equalizer(on, gains);
         }
+        self.set_crossfade(crossfade);
+        self.set_discord(discord);
         let (mode, preamp) = leveling.unwrap_or_default();
         self.set_leveling(mode, preamp);
         let mut playback = self.playback.borrow_mut();
@@ -1377,7 +1766,16 @@ impl App {
             self.save_look();
         }
         self.save_queue();
+        self.save_mini();
         let window = self.ui.window();
+        // A hidden one was saved when it went.
+        if !window.is_visible() {
+            return;
+        }
+        if self.ui.get_stage_shown() {
+            self.toggle_full_screen();
+            return;
+        }
         let maximized = window.is_maximized();
         let size = window.size().to_logical(window.scale_factor());
         let previous = self.library.borrow().setting::<(f32, f32, bool)>("window");
@@ -1504,6 +1902,7 @@ fn track_row(track: &Track, liked: bool) -> TrackRow {
         album: track.album.as_deref().unwrap_or_default().into(),
         duration: format!("{}:{:02}", seconds / 60, seconds % 60).into(),
         liked,
+        marked: false,
     }
 }
 

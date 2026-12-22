@@ -10,7 +10,7 @@ use catbox_core::cache::Cache;
 use catbox_core::media::audio_extension;
 use catbox_core::{Account, AddOutcome, Catbox, Endpoints, Library};
 
-use crate::app::CACHE_LIMIT;
+use crate::app::cache_limit;
 use crate::secrets::Secrets;
 
 pub enum Job {
@@ -21,6 +21,13 @@ pub enum Job {
     Join(String),
     Sync,
     Upload(Vec<PathBuf>),
+    /// Make a playlist public, or bring its page up to date.
+    Share(String),
+    /// Take the page of a playlist down, and maybe the playlist itself.
+    Unshare {
+        id: String,
+        remove: bool,
+    },
 }
 
 pub enum Update {
@@ -30,6 +37,8 @@ pub enum Update {
     /// Progress or an outcome for the status line.
     Status(String),
     Failed(String),
+    /// The address of a playlist that is public now.
+    Shared(String),
     /// Changes were made that other devices should get.
     NeedsSync,
 }
@@ -106,6 +115,28 @@ impl Worker {
             }
             Job::Sync => self.sync()?,
             Job::Upload(paths) => self.upload(paths)?,
+            Job::Share(id) => {
+                if let Some((_, catbox)) = &self.account {
+                    self.status("Sharing the playlist…");
+                    let url = self.library.share_playlist(&id, catbox)?;
+                    self.status("Playlist shared");
+                    (self.notify)(Update::LibraryChanged);
+                    (self.notify)(Update::NeedsSync);
+                    (self.notify)(Update::Shared(url));
+                }
+            }
+            Job::Unshare { id, remove } => {
+                if let Some((_, catbox)) = &self.account {
+                    self.status("Deleting the page of the playlist…");
+                    self.library.stop_sharing(&id, catbox)?;
+                    if remove {
+                        self.library.remove_playlist(&id)?;
+                    }
+                    self.status("The page of the playlist is deleted");
+                    (self.notify)(Update::LibraryChanged);
+                    (self.notify)(Update::NeedsSync);
+                }
+            }
         }
         Ok(())
     }
@@ -157,7 +188,7 @@ impl Worker {
                 Ok(AddOutcome::Added(track)) => {
                     added += 1;
                     // Without the copy the track is simply downloaded later.
-                    let _ = self.cache.add_local(path, &track, CACHE_LIMIT);
+                    let _ = self.cache.add_local(path, &track, cache_limit());
                     (self.notify)(Update::LibraryChanged);
                 }
                 Ok(AddOutcome::AlreadyThere(_)) => known += 1,

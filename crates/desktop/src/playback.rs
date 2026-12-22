@@ -22,6 +22,8 @@ pub struct Playback {
     /// Handed to the engine to follow without a gap: id and queue position.
     upcoming: Option<(u64, usize)>,
     failures: u32,
+    /// Whether to pause once the current track ends.
+    stop_after: bool,
     gains: Gains,
     /// Levels of the last few items handed to the engine.
     levels: Vec<(FileName, Level)>,
@@ -48,6 +50,7 @@ impl Playback {
             resume: None,
             upcoming: None,
             failures: 0,
+            stop_after: false,
             gains: Gains::default(),
             levels: Vec::new(),
         }
@@ -59,6 +62,19 @@ impl Playback {
             level.set(gains.of(file));
         }
         self.gains = gains;
+    }
+
+    pub fn set_crossfade(&self, length: Duration) {
+        self.player.set_crossfade(length);
+    }
+
+    pub fn set_stop_after(&mut self, stop: bool, find: &dyn Fn(&FileName) -> Option<Track>) {
+        self.stop_after = stop;
+        self.refresh_next(find);
+    }
+
+    pub fn stops_after(&self) -> bool {
+        self.stop_after
     }
 
     pub fn set_equalizer(&self, gains: &[f32; BANDS]) {
@@ -196,9 +212,14 @@ impl Playback {
         find: &dyn Fn(&FileName) -> Option<Track>,
     ) {
         let next = self.queue.after(position, skip);
+        let next = next.filter(|_| !self.stop_after);
+        let before = self.queue.at(position).and_then(find);
         let item = next.and_then(|p| Some((p, self.item(p, find)?)));
         self.upcoming = item.as_ref().map(|(p, (id, _))| (*id, *p));
-        self.player.set_next(item.map(|(_, (_, item))| item));
+        let after = next.and_then(|p| self.queue.at(p)).and_then(find);
+        let gapless = matches!((before, after), (Some(a), Some(b)) if is_continued(&a, &b));
+        self.player
+            .set_next(item.map(|(_, (_, item))| item.with_gapless(gapless)));
         // Two ahead, so that skipping forward is instant as well.
         if let (Some(downloader), Some(next)) = (&self.downloader, next) {
             for p in [Some(next), self.queue.after(next, true)]
@@ -227,7 +248,13 @@ impl Playback {
                 Change::None
             }
             Event::Finished(id) if self.current == Some(id) => {
+                let next = self.queue.after(self.queue.position(), false);
+                let paused = std::mem::take(&mut self.stop_after);
                 self.stop();
+                if let Some(next) = next.filter(|_| paused) {
+                    self.queue.move_to(next);
+                    self.resume = Some(Duration::ZERO);
+                }
                 Change::Stopped
             }
             Event::Finished(_) => Change::None,
@@ -261,11 +288,20 @@ impl Playback {
         // The engine holds two at most; a few more may be on their way.
         self.levels.truncate(7);
         self.levels.insert(0, (track.file.clone(), level.clone()));
+        let length = Duration::from_millis(track.duration_ms);
         let item = Item::new(self.last_id, extension, move |cancel| {
             Ok(Box::new(Source(downloader.open(&track, cancel)?)))
         });
-        Some((self.last_id, item.with_level(level)))
+        Some((self.last_id, item.with_level(level).with_length(length)))
     }
+}
+
+/// Whether `b` comes right after `a` on an album.
+fn is_continued(a: &Track, b: &Track) -> bool {
+    a.album.is_some()
+        && (&a.album, &a.artist, a.disc_number) == (&b.album, &b.artist, b.disc_number)
+        && a.track_number
+            .is_some_and(|n| b.track_number == Some(n + 1))
 }
 
 pub struct Source(pub TrackReader);

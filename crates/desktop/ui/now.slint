@@ -6,25 +6,23 @@ export struct LyricLine {
     text: string,
 }
 
-// The cover and lyrics of the current track.
-export component NowPanel inherits Card {
+// Lyrics that follow the song.
+export component LyricsView inherits Rectangle {
     in property <string> file;
-    in property <image> cover;
     in property <[LyricLine]> lyrics;
     in property <bool> synced;
     // The line being sung, or -1.
     in property <int> line: -1;
-    in property <string> status;
-    callback find();
+    in property <length> size: Theme.lyrics-size;
+    // Between lines.
+    in property <length> gap: 8px;
+    in property <bool> centered: true;
     callback seek(int);
 
-    property <bool> has-lyrics: lyrics.length > 0;
     // Middle of the line being sung.
     property <length> line-middle;
     // Off for a while after the listener scrolls.
     property <bool> following: true;
-    property <length> cover-size: has-lyrics ? 132px : min(root.width - 32px, root.height - 120px);
-
     function follow() {
         if (synced && following && line >= 0) {
             view.content-y = clamp(view.height / 2 - line-middle, min(0px, view.height - view.content-height), 0px);
@@ -41,6 +39,59 @@ export component NowPanel inherits Card {
         running: !root.following;
         triggered => { root.following = true; }
     }
+
+    view := Flickable {
+        width: root.width;
+        height: root.height;
+        content-width: self.width;
+        content-height: lines.preferred-height;
+        animate content-y { duration: Theme.lyrics-scroll; easing: ease-out; }
+        flicked => { root.following = false; }
+        lines := VerticalLayout {
+            width: root.width;
+            padding-left: 20px;
+            padding-right: 20px;
+            padding-bottom: 24px;
+            for lyric[i] in root.lyrics: Rectangle {
+                property <bool> active: root.synced && i == root.line;
+                property <length> middle: self.y + self.height / 2;
+                changed active => { if (self.active) { root.line-middle = self.middle; } }
+                init => { if (self.active) { root.line-middle = self.middle; } }
+                height: words.preferred-height + root.gap;
+                words := Text {
+                    width: parent.width;
+                    text: lyric.text == "" ? " " : lyric.text;
+                    color: parent.active ? Theme.accent : !root.synced || line-area.has-hover ? Theme.text : Theme.dim;
+                    font-size: root.size;
+                    font-weight: parent.active ? 600 : 400;
+                    wrap: word-wrap;
+                    vertical-alignment: center;
+                    horizontal-alignment: root.centered ? center : left;
+                }
+                line-area := TouchArea {
+                    enabled: root.synced;
+                    mouse-cursor: root.synced ? pointer : default;
+                    clicked => { root.following = true; root.seek(i); }
+                }
+            }
+        }
+    }
+}
+
+// The cover and lyrics of the current track.
+export component NowPanel inherits Card {
+    in property <string> file;
+    in property <image> cover;
+    in property <[LyricLine]> lyrics;
+    in property <bool> synced;
+    // The line being sung, or -1.
+    in property <int> line: -1;
+    in property <string> status;
+    callback find();
+    callback seek(int);
+
+    property <bool> has-lyrics: lyrics.length > 0;
+    property <length> cover-size: has-lyrics ? 132px : min(root.width - 32px, root.height - 120px);
 
     background: Theme.panel;
     if Theme.gap == 0: Rectangle {
@@ -73,43 +124,17 @@ export component NowPanel inherits Card {
         }
     }
 
-    view := Flickable {
+    LyricsView {
         x: 0;
         y: root.cover-size + 28px;
         width: root.width;
         height: root.height - self.y - 8px;
         visible: root.has-lyrics;
-        content-width: self.width;
-        content-height: lines.preferred-height;
-        animate content-y { duration: Theme.lyrics-scroll; easing: ease-out; }
-        flicked => { root.following = false; }
-        lines := VerticalLayout {
-            width: root.width;
-            padding-left: 20px;
-            padding-right: 20px;
-            padding-bottom: 24px;
-            for lyric[i] in root.lyrics: Rectangle {
-                property <bool> active: root.synced && i == root.line;
-                property <length> middle: self.y + self.height / 2;
-                changed active => { if (self.active) { root.line-middle = self.middle; } }
-                height: words.preferred-height + 8px;
-                words := Text {
-                    width: parent.width;
-                    text: lyric.text == "" ? " " : lyric.text;
-                    color: parent.active ? Theme.accent : !root.synced || line-area.has-hover ? Theme.text : Theme.dim;
-                    font-size: Theme.lyrics-size;
-                    font-weight: parent.active ? 600 : 400;
-                    wrap: word-wrap;
-                    vertical-alignment: center;
-                    horizontal-alignment: center;
-                }
-                line-area := TouchArea {
-                    enabled: root.synced;
-                    mouse-cursor: root.synced ? pointer : default;
-                    clicked => { root.following = true; root.seek(i); }
-                }
-            }
-        }
+        file: root.file;
+        lyrics: root.lyrics;
+        synced: root.synced;
+        line: root.line;
+        seek(i) => { root.seek(i); }
     }
 
     if !root.has-lyrics && root.file != "": VerticalLayout {

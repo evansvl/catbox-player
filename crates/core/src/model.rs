@@ -92,6 +92,9 @@ pub struct Track {
     pub size: u64,
     /// Lowercase hex SHA-256 of the file.
     pub sha256: String,
+    /// When it was added, in seconds since 1970.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added: Option<i64>,
     /// Fields written by newer versions, kept so that an edit here does not
     /// drop them.
     #[serde(flatten)]
@@ -121,6 +124,9 @@ pub struct Playlist {
     pub name: String,
     #[serde(default)]
     pub tracks: Vec<FileName>,
+    /// The public album on catbox it was shared as.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared: Option<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }

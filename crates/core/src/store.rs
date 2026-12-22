@@ -19,6 +19,7 @@ pub(crate) const LIKE: &str = "like";
 pub(crate) const PLAYLIST: &str = "playlist";
 pub(crate) const LYRICS: &str = "lyrics";
 pub(crate) const LOUDNESS: &str = "loudness";
+pub(crate) const PLAYS: &str = "plays";
 
 pub(crate) const SNAPSHOT_FORMAT: u32 = 1;
 
@@ -128,6 +129,14 @@ impl Store {
             )
             .optional()?
             .flatten())
+    }
+
+    /// When a record was last changed, in milliseconds since 1970.
+    pub fn changed_at(&self, kind: &str, id: &str) -> Result<Option<i64>> {
+        let mut query = self
+            .db
+            .prepare_cached("SELECT time FROM records WHERE kind = ?1 AND id = ?2")?;
+        Ok(query.query_row([kind, id], |r| r.get(0)).optional()?)
     }
 
     /// Ids and values of all live records of a kind.

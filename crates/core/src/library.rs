@@ -14,9 +14,14 @@ use crate::{Catbox, Error, FileName, Loudness, Playlist, Result, Track};
 /// Longer files are not lyrics.
 const MAX_LYRICS: u64 = 256 * 1024;
 
+/// Files in one album.
+const MAX_SHARED: usize = 500;
+/// Of the description of an album, in characters.
+const MAX_TRACK_LIST: usize = 1000;
+
 /// The music library of one device.
 pub struct Library {
-    store: Store,
+    pub(crate) store: Store,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -130,6 +135,7 @@ impl Library {
             duration_ms: tags.duration_ms,
             size,
             sha256,
+            added: Some(crate::plays::now()),
             extra: Default::default(),
         };
         self.store.put(TRACK, track.file.as_str(), Some(&track))?;
@@ -177,7 +183,22 @@ impl Library {
     /// Saves edited tags.
     pub fn update_track(&mut self, track: &Track) -> Result<()> {
         self.require(&track.file)?;
-        self.store.put(TRACK, track.file.as_str(), Some(track))
+        // An edit changes the time of the record, which stands for it otherwise.
+        let track = Track {
+            added: Some(self.added(track)?),
+            ..track.clone()
+        };
+        self.store.put(TRACK, track.file.as_str(), Some(&track))
+    }
+
+    /// When a track was added, in seconds since 1970. Older versions did not
+    /// write that down; the last change is the best guess then.
+    pub fn added(&self, track: &Track) -> Result<i64> {
+        if let Some(added) = track.added {
+            return Ok(added);
+        }
+        let changed = self.store.changed_at(TRACK, track.file.as_str())?;
+        Ok(changed.unwrap_or_default() / 1000)
     }
 
     /// Removes a track from the library on all devices. The file stays on
@@ -243,6 +264,7 @@ impl Library {
             id: random_id(),
             name: name.to_owned(),
             tracks: Vec::new(),
+            shared: None,
             extra: Default::default(),
         };
         self.save_playlist(&playlist)?;
@@ -273,6 +295,59 @@ impl Library {
         Ok(playlists)
     }
 
+    /// Puts the current state of a playlist into a public album, which is made
+    /// the first time, and returns its address. Anyone who has it can listen.
+    pub fn share_playlist(&mut self, id: &str, catbox: &Catbox) -> Result<String> {
+        let missing = || Error::Invalid("the playlist is gone".into());
+        let find = |p: &Playlist| p.id == id;
+        let mut playlist = self
+            .playlists()?
+            .into_iter()
+            .find(find)
+            .ok_or_else(missing)?;
+        let mut tracks = Vec::new();
+        for file in &playlist.tracks {
+            tracks.extend(self.track(file)?);
+        }
+        if tracks.is_empty() {
+            return Err(Error::Invalid("the playlist is empty".into()));
+        }
+        if tracks.len() > MAX_SHARED {
+            let error = format!("catbox takes at most {MAX_SHARED} tracks in an album");
+            return Err(Error::Invalid(error));
+        }
+        let files: Vec<FileName> = tracks.iter().map(|t| t.file.clone()).collect();
+        let list = track_list(&tracks);
+        if let Some(album) = &playlist.shared {
+            match catbox.edit_album(album, &playlist.name, &list, &files) {
+                Ok(()) => return Ok(catbox.album_url(album)),
+                // It was deleted, so make another.
+                Err(Error::Rejected { .. }) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        let album = catbox.create_album(&playlist.name, &list, &files)?;
+        let url = catbox.album_url(&album);
+        playlist.shared = Some(album);
+        self.save_playlist(&playlist)?;
+        Ok(url)
+    }
+
+    /// Deletes the public album of a playlist. Its tracks stay on catbox.
+    pub fn stop_sharing(&mut self, id: &str, catbox: &Catbox) -> Result<()> {
+        let playlist = self.playlists()?.into_iter().find(|p| p.id == id);
+        if let Some(mut playlist) = playlist
+            && let Some(album) = playlist.shared.take()
+        {
+            match catbox.delete_album(&album) {
+                // Gone already.
+                Ok(()) | Err(Error::Rejected { .. }) => self.save_playlist(&playlist)?,
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
     fn require(&self, file: &FileName) -> Result<()> {
         match self.track(file)? {
             Some(_) => Ok(()),
@@ -288,6 +363,22 @@ fn lyrics_beside(path: &Path) -> Option<String> {
     let text = String::from_utf8(bytes).ok()?;
     let text = text.trim_start_matches('\u{feff}').trim();
     (!text.is_empty()).then(|| text.to_owned())
+}
+
+/// Names of tracks for the page of an album, which only shows those of files.
+fn track_list(tracks: &[Track]) -> String {
+    let mut list = String::new();
+    for (i, track) in tracks.iter().enumerate() {
+        let artist = track.artist.as_deref().map(|a| format!("{a} – "));
+        let artist = artist.unwrap_or_default();
+        let line = format!("{}. {artist}{}\n", i + 1, track.title);
+        if list.chars().count() + line.chars().count() > MAX_TRACK_LIST {
+            list.push('…');
+            break;
+        }
+        list += &line;
+    }
+    list.trim_end().to_owned()
 }
 
 fn parse_track(id: &str, json: &str) -> Option<Track> {

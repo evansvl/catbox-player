@@ -1,0 +1,445 @@
+import { AboutSlint, Button, LineEdit, ListView, Palette } from "std-widgets.slint";
+import { Icons, Theme } from "theme.slint";
+import { Choice, IconButton, Toggle } from "widgets.slint";
+import { LookRow, LooksPanel } from "looks.slint";
+import { SoundSettings } from "sound.slint";
+
+export struct FoundRow {
+    title: string,
+    details: string,
+    duration: string,
+    synced: bool,
+}
+
+// A small window beside the player. Each has a `Theme` of its own, which is
+// filled along with the player's.
+component ToolWindow inherits Window {
+    callback dismiss();
+    icon: @image-url("icon.png");
+    no-frame: true;
+    resize-border-width: 5px;
+    background: Theme.see-through ? transparent : Theme.tool-window;
+    default-font-family: Theme.font;
+    default-font-size: Theme.size;
+    property <bool> light: Theme.light;
+    function follow-theme() {
+        Palette.color-scheme = light ? ColorScheme.light : ColorScheme.dark;
+    }
+    changed light => { root.follow-theme(); }
+    init => { root.follow-theme(); }
+    forward-focus: keys;
+
+    if Theme.see-through: Rectangle { background: Theme.tool-window; }
+    keys := FocusScope {
+        capture-key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.dismiss();
+                return accept;
+            }
+            return reject;
+        }
+        VerticalLayout {
+            Rectangle {
+                height: 44px;
+                WindowMoveArea { }
+                HorizontalLayout {
+                    padding-left: 20px;
+                    padding-right: 8px;
+                    Text {
+                        text: root.title;
+                        color: Theme.text;
+                        font-size: 15px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        IconButton {
+                            label: "Close";
+                            icon: Icons.close;
+                            icon-size: 13px;
+                            clicked => { root.dismiss(); }
+                        }
+                    }
+                }
+            }
+            VerticalLayout {
+                vertical-stretch: 1;
+                padding: 20px;
+                padding-top: 6px;
+                spacing: 14px;
+                @children
+            }
+        }
+    }
+    // The edge of the window, as there is no frame.
+    Rectangle { border-width: 1px; border-color: Theme.line; }
+}
+
+export component SoundWindow inherits ToolWindow {
+    title: "Sound";
+    callback leave <=> self.dismiss;
+    min-width: 400px;
+    in property <int> leveling <=> settings.leveling;
+    in property <float> preamp <=> settings.preamp;
+    in property <bool> equalizer <=> settings.equalizer;
+    in property <[float]> bands <=> settings.bands;
+    in property <[string]> presets <=> settings.presets;
+    in-out property <int> preset <=> settings.preset;
+    in property <int> crossfade <=> settings.crossfade;
+    callback set-crossfade <=> settings.set-crossfade;
+    callback set-leveling <=> settings.set-leveling;
+    callback set-preamp <=> settings.set-preamp;
+    callback set-equalizer <=> settings.set-equalizer;
+    callback set-band <=> settings.set-band;
+    callback choose-preset <=> settings.choose-preset;
+    settings := SoundSettings { }
+}
+
+export component LooksWindow inherits ToolWindow {
+    title: "Customize";
+    callback leave <=> self.dismiss;
+    min-width: 340px;
+    min-height: 320px;
+    in property <[LookRow]> looks <=> panel.looks;
+    in-out property <string> text <=> panel.text;
+    in property <string> problems <=> panel.problems;
+    in property <int> material <=> panel.material;
+    in property <bool> has-materials <=> panel.has-materials;
+    callback choose-material <=> panel.choose-material;
+    in property <float> opacity-shown <=> panel.window-opacity;
+    callback choose-opacity <=> panel.choose-opacity;
+    callback edited <=> panel.edited;
+    callback choose <=> panel.choose;
+    callback import <=> panel.import;
+    callback save <=> panel.save;
+    forward-focus: panel;
+    panel := LooksPanel { vertical-stretch: 1; }
+}
+
+component Setting inherits HorizontalLayout {
+    in property <string> text;
+    in property <string> note;
+    in property <bool> on;
+    in property <bool> enabled: true;
+    callback toggled();
+    spacing: 16px;
+    opacity: enabled ? 1 : 0.45;
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+        spacing: 2px;
+        Text { text: root.text; color: Theme.text; font-weight: 600; }
+        if root.note != "": Text { text: root.note; color: Theme.dim; font-size: 11px; wrap: word-wrap; }
+    }
+    VerticalLayout {
+        alignment: center;
+        Toggle {
+            height: 24px;
+            label: root.text;
+            on: root.on;
+            toggled => { if (root.enabled) { root.toggled(); } }
+        }
+    }
+}
+
+export component SettingsWindow inherits ToolWindow {
+    title: "Settings";
+    callback leave <=> self.dismiss;
+    min-width: 400px;
+    in property <bool> to-tray;
+    in property <bool> auto-lyrics;
+    in property <bool> autostart;
+    in property <bool> discord;
+    // This build can show tracks in Discord.
+    in property <bool> has-discord;
+    in property <bool> updates;
+    callback toggle-tray();
+    callback toggle-auto-lyrics();
+    callback toggle-autostart();
+    callback toggle-discord();
+    callback toggle-updates();
+    Setting {
+        text: "Keep playing when closed";
+        note: "The player stays near the clock.";
+        on: root.to-tray;
+        toggled => { root.toggle-tray(); }
+    }
+    Setting {
+        text: "Start with the computer";
+        note: "Without a window, near the clock.";
+        on: root.autostart;
+        toggled => { root.toggle-autostart(); }
+    }
+    Setting {
+        text: "Find missing lyrics automatically";
+        note: "Sends the title and artist to lrclib.net.";
+        on: root.auto-lyrics;
+        toggled => { root.toggle-auto-lyrics(); }
+    }
+    Setting {
+        text: "Show the current track in Discord";
+        note: root.has-discord ? "Your friends see the title, artist and album." : "Not available in this build.";
+        enabled: root.has-discord;
+        on: root.discord;
+        toggled => { root.toggle-discord(); }
+    }
+    Setting {
+        text: "Check for updates";
+        note: "Asks GitHub once a day.";
+        on: root.updates;
+        toggled => { root.toggle-updates(); }
+    }
+    Rectangle { height: 1px; background: Theme.line; }
+    in property <string> used;
+    in property <[string]> limits;
+    in property <int> limit;
+    callback choose(int);
+    callback clear();
+    Text {
+        text: "Tracks you listen to are kept on this computer, so that they start at once and play without a network.";
+        color: Theme.dim;
+        wrap: word-wrap;
+    }
+    HorizontalLayout {
+        Text { text: "Taken up now"; color: Theme.text; font-weight: 600; horizontal-stretch: 1; vertical-alignment: center; }
+        Text { text: root.used; color: Theme.text; vertical-alignment: center; }
+    }
+    Text { text: "Keep up to"; color: Theme.text; font-weight: 600; }
+    HorizontalLayout {
+        spacing: 6px;
+        for name[i] in root.limits: Choice {
+            text: name;
+            selected: root.limit == i;
+            clicked => { root.choose(i); }
+        }
+    }
+    Text {
+        text: "When there is more, the tracks not played for the longest time are deleted here. They stay in the library and on catbox.";
+        color: Theme.faint;
+        font-size: 11px;
+        wrap: word-wrap;
+    }
+    HorizontalLayout {
+        alignment: end;
+        Button { text: "Delete downloads"; clicked => { root.clear(); } }
+    }
+}
+
+export component PairWindow inherits ToolWindow {
+    title: "Connect a device";
+    callback leave <=> self.dismiss;
+    min-width: 340px;
+    in property <string> code;
+    in property <image> qr;
+    Text {
+        text: "Scan the code or paste it into the app on the other device. Treat it like a password: anyone who has it can delete your files.";
+        color: Theme.dim;
+        wrap: word-wrap;
+    }
+    Image {
+        source: root.qr;
+        height: 240px;
+        image-fit: contain;
+        image-rendering: pixelated;
+    }
+    hidden-code := TextInput {
+        text: root.code;
+        read-only: true;
+        single-line: true;
+        width: 0px;
+        height: 0px;
+    }
+    Button {
+        text: "Copy code";
+        clicked => { hidden-code.select-all(); hidden-code.copy(); }
+    }
+}
+
+export component AboutWindow inherits ToolWindow {
+    title: "Catbox Player";
+    callback leave <=> self.dismiss;
+    min-width: 340px;
+    Text {
+        text: "A player for music stored on catbox.moe. Not affiliated with catbox.moe. Free software under the GNU GPL, version 3, without any warranty.";
+        color: Theme.dim;
+        wrap: word-wrap;
+    }
+    AboutSlint { }
+}
+
+export component LyricsWindow inherits ToolWindow {
+    title: "Find lyrics";
+    callback leave <=> self.dismiss;
+    min-width: 400px;
+    min-height: 260px;
+    in-out property <string> query <=> field.text;
+    in property <[FoundRow]> found;
+    in property <string> status;
+    in property <bool> can-remove;
+    callback search(string);
+    callback choose(int);
+    callback remove();
+    forward-focus: field;
+    HorizontalLayout {
+        spacing: 8px;
+        field := LineEdit {
+            placeholder-text: "Title and artist";
+            horizontal-stretch: 1;
+            accepted(text) => { root.search(text); }
+        }
+        Button { text: "Search"; primary: true; clicked => { root.search(root.query); } }
+    }
+    Rectangle {
+        vertical-stretch: 1;
+        Text {
+            width: 100%;
+            text: root.status;
+            color: Theme.dim;
+            wrap: word-wrap;
+            horizontal-alignment: center;
+        }
+        ListView {
+            for result[i] in root.found: Rectangle {
+                height: 44px;
+                border-radius: 6px;
+                background: found-area.has-hover ? Theme.raised : transparent;
+                accessible-role: list-item;
+                accessible-label: result.title + ", " + result.details;
+                accessible-action-default => { root.choose(i); }
+                found-area := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.choose(i); }
+                }
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 14px;
+                    spacing: 12px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        Text { text: result.title; color: Theme.text; overflow: elide; }
+                        Text { text: result.details; color: Theme.dim; font-size: 11px; overflow: elide; }
+                    }
+                    Text {
+                        text: result.synced ? "synced" : "text only";
+                        color: result.synced ? Theme.accent : Theme.faint;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                    }
+                    Text { text: result.duration; color: Theme.dim; vertical-alignment: center; }
+                }
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        Text {
+            text: "Search by lrclib.net. It receives only the words typed here.";
+            color: Theme.faint;
+            font-size: 11px;
+            wrap: word-wrap;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        if root.can-remove: Button {
+            // Undoes choosing lyrics for the track.
+            text: "Remove added lyrics";
+            clicked => { root.remove(); }
+        }
+    }
+}
+
+export struct StatRow {
+    title: string,
+    details: string,
+    value: string,
+    // Of the first one, 0 to 1.
+    share: float,
+}
+
+component StatList inherits VerticalLayout {
+    in property <string> title;
+    in property <[StatRow]> rows;
+    spacing: 4px;
+    Text { text: root.title; color: Theme.text; font-weight: 600; }
+    for row[i] in root.rows: Rectangle {
+        height: 36px;
+        accessible-role: list-item;
+        accessible-label: row.title + ", " + row.details + ", " + row.value;
+        Rectangle {
+            x: 0;
+            width: parent.width * row.share;
+            height: 32px;
+            border-radius: 6px;
+            background: Theme.accent.transparentize(0.82);
+        }
+        HorizontalLayout {
+            padding-left: 10px;
+            padding-right: 10px;
+            padding-bottom: 4px;
+            spacing: 10px;
+            Text { text: i + 1; color: Theme.faint; width: 18px; vertical-alignment: center; }
+            Text { text: row.title; color: Theme.text; vertical-alignment: center; overflow: elide; max-width: self.preferred-width; }
+            Text { text: row.details; color: Theme.dim; font-size: 11px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+            Text { text: row.value; color: Theme.dim; vertical-alignment: center; }
+        }
+    }
+}
+
+component Figure inherits VerticalLayout {
+    in property <string> value;
+    in property <string> name;
+    horizontal-stretch: 1;
+    preferred-width: 0;
+    Text { text: root.value; color: Theme.accent; font-size: 24px; font-weight: 700; }
+    Text { text: root.name; color: Theme.dim; font-size: 11px; }
+}
+
+export component StatsWindow inherits ToolWindow {
+    title: "Statistics";
+    callback leave <=> self.dismiss;
+    min-width: 400px;
+    min-height: 320px;
+    // 0 this month, 1 this year, 2 all time.
+    in property <int> period;
+    in property <string> time;
+    in property <string> plays;
+    in property <string> tracks;
+    in property <[StatRow]> top-tracks;
+    in property <[StatRow]> top-artists;
+    callback choose(int);
+    HorizontalLayout {
+        spacing: 6px;
+        for name[i] in ["This month", "This year", "All time"]: Choice {
+            text: name;
+            selected: root.period == i;
+            clicked => { root.choose(i); }
+        }
+    }
+    if root.top-tracks.length == 0: Text {
+        vertical-stretch: 1;
+        text: "Nothing yet. Tracks you listen to are counted here, on all your devices together.";
+        color: Theme.dim;
+        wrap: word-wrap;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    if root.top-tracks.length > 0: HorizontalLayout {
+        Figure { value: root.time; name: "listened"; }
+        Figure { value: root.plays; name: root.plays == "1" ? "play" : "plays"; }
+        Figure { value: root.tracks; name: root.tracks == "1" ? "track" : "different tracks"; }
+    }
+    if root.top-tracks.length > 0: Flickable {
+        vertical-stretch: 1;
+        content-width: self.width;
+        content-height: lists.preferred-height;
+        lists := VerticalLayout {
+            width: parent.width;
+            spacing: 18px;
+            StatList { title: "Most played tracks"; rows: root.top-tracks; }
+            StatList { title: "Most played artists"; rows: root.top-artists; }
+        }
+    }
+}

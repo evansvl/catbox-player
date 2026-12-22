@@ -1,3 +1,5 @@
+use std::collections::VecDeque;
+use std::f32::consts::FRAC_PI_2;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -47,6 +49,14 @@ struct Mixer {
     resampler_start: u64,
     /// Converted samples that did not fit into the ring yet.
     ready: Vec<f32>,
+    /// Converted samples on their way to `ready`.
+    fresh: Vec<f32>,
+    /// The end of an item, held back to be mixed with the start of the next.
+    held: VecDeque<f32>,
+    /// While `held` fades out: frames done, and all there were.
+    fade: Option<(usize, usize)>,
+    /// Seconds of the current item decoded so far.
+    decoded: f64,
     /// Frames put into the ring so far.
     written: u64,
     /// The item last announced as started.
@@ -156,6 +166,8 @@ impl Engine {
         m.decoder = None;
         m.resampler = None;
         m.ready.clear();
+        m.held.clear();
+        m.fade = None;
         m.queued.clear();
         self.clock.lock().marks.clear();
         self.shared
@@ -166,6 +178,7 @@ impl Engine {
     fn start(&mut self, item: Item, from: Duration) {
         self.reset();
         self.mixer.level = item.level.get();
+        self.mixer.decoded = from.as_secs_f64();
         self.mixer.active = true;
         self.mixer.queued.push(item.clone());
         self.clock.lock().marks.push_back(Mark {
@@ -217,6 +230,7 @@ impl Engine {
                 let position = self.clock.position(&self.shared);
                 // Untouched so far when the device opens for a new play.
                 let fresh = self.mixer.ready.is_empty()
+                    && self.mixer.held.is_empty()
                     && (self.clock.lock().marks.front())
                         .is_none_or(|m| m.start == self.mixer.written);
                 let current = self.current_item();
@@ -266,10 +280,16 @@ impl Engine {
             return self.advance();
         };
         let m = &mut self.mixer;
+        let crossfade = self.shared.crossfade();
         let result = decoder.next(&mut m.block).and_then(|more| {
             if more {
                 m.scale(item.level.get());
+                m.decoded += (m.block.len() / 2) as f64 / f64::from(decoder.rate());
                 m.convert(decoder.rate(), rate)?;
+                let ending = !item.length.is_zero()
+                    && m.decoded + crossfade.as_secs_f64() >= item.length.as_secs_f64();
+                let keep = if ending { crossfade.as_secs_f64() } else { 0.0 };
+                m.route((keep * f64::from(rate)) as usize);
             }
             Ok(more)
         });
@@ -284,21 +304,28 @@ impl Engine {
     /// Goes on to the next item, or lets out the last samples if none is set.
     fn advance(&mut self) -> bool {
         let Some(item) = self.mixer.next.take() else {
-            return self.mixer.finish_resampler();
+            return self.mixer.finish();
         };
         match open(&item, Duration::ZERO) {
             Ok(decoder) => {
                 let m = &mut self.mixer;
+                // An item shorter than the overlap may end within it.
+                if m.fade.is_some() {
+                    m.finish();
+                } else if !item.gapless && !m.held.is_empty() {
+                    m.finish_resampler(true);
+                    m.fade = Some((0, m.held.len() / 2));
+                }
                 // The same rate goes through the same filter without a seam.
                 if m.resampler
                     .as_ref()
                     .is_some_and(|r| r.from() != decoder.rate())
                 {
-                    m.finish_resampler();
+                    m.finish_resampler(false);
                 }
                 let start = match &m.resampler {
                     Some(r) => m.resampler_start + r.next_output_frame(),
-                    None => m.written + (m.ready.len() / 2) as u64,
+                    None => m.end(),
                 };
                 self.clock.lock().marks.push_back(Mark {
                     id: item.id,
@@ -307,6 +334,7 @@ impl Engine {
                 });
                 m.queued.push(item.clone());
                 m.level = item.level.get();
+                m.decoded = 0.0;
                 m.decoder = Some((item, decoder));
             }
             Err(error) => self.fail(&item, &error),
@@ -344,6 +372,7 @@ impl Engine {
             && m.next.is_none()
             && m.resampler.is_none()
             && m.ready.is_empty()
+            && m.held.is_empty()
             && consumed >= m.written;
         if drained && self.output.is_some() {
             self.reset();
@@ -377,27 +406,87 @@ impl Mixer {
         }
     }
 
-    /// Resamples `block` into `ready`.
+    /// The output frame at which the next sample would be heard.
+    fn end(&self) -> u64 {
+        let held = if self.fade.is_none() {
+            self.held.len()
+        } else {
+            0
+        };
+        self.written + ((self.ready.len() + held) / 2) as u64
+    }
+
+    /// Resamples `block` into `fresh`.
     fn convert(&mut self, from: u32, to: u32) -> Result<()> {
         if self.resampler.as_ref().is_some_and(|r| r.from() != from) {
-            self.finish_resampler();
+            self.finish_resampler(false);
         }
+        let start = self.end();
         let resampler = match &mut self.resampler {
             Some(resampler) => resampler,
             None => {
-                self.resampler_start = self.written + (self.ready.len() / 2) as u64;
+                self.resampler_start = start;
                 self.resampler.insert(Resampler::new(from, to)?)
             }
         };
-        resampler.push(&self.block, &mut self.ready)
+        resampler.push(&self.block, &mut self.fresh)
+    }
+
+    /// Moves `fresh` on, mixed with what fades out. Up to `keep` frames stay
+    /// behind for the next item.
+    fn route(&mut self, keep: usize) {
+        for frame in self.fresh.as_chunks::<2>().0 {
+            let Some((done, all)) = &mut self.fade else {
+                self.held.extend(frame);
+                continue;
+            };
+            // Even in power, so that the sum does not sound quieter midway.
+            let (up, down) = (*done as f32 / *all as f32 * FRAC_PI_2).sin_cos();
+            for sample in frame {
+                let old = self.held.pop_front().unwrap_or_default();
+                self.ready.push(old * down + sample * up);
+            }
+            *done += 1;
+            if *done >= *all {
+                self.fade = None;
+            }
+        }
+        self.fresh.clear();
+        if self.fade.is_none() {
+            let more = self.held.len().saturating_sub(keep * 2);
+            self.ready.extend(self.held.drain(..more));
+        }
+    }
+
+    /// Lets everything out when nothing follows. Returns whether there was any.
+    fn finish(&mut self) -> bool {
+        let finished = self.finish_resampler(false);
+        let some = !self.held.is_empty();
+        if let Some((done, all)) = self.fade.take() {
+            for (i, frame) in self
+                .held
+                .make_contiguous()
+                .as_chunks_mut::<2>()
+                .0
+                .iter_mut()
+                .enumerate()
+            {
+                let down = ((done + i) as f32 / all as f32 * FRAC_PI_2).cos();
+                *frame = frame.map(|sample| sample * down);
+            }
+        }
+        self.ready.extend(self.held.drain(..));
+        finished || some
     }
 
     /// Returns whether there was a resampler to finish.
-    fn finish_resampler(&mut self) -> bool {
+    fn finish_resampler(&mut self, hold: bool) -> bool {
         match self.resampler.take() {
             Some(mut resampler) => {
                 // On an error only the last few milliseconds are lost.
-                let _ = resampler.finish(&mut self.ready);
+                let _ = resampler.finish(&mut self.fresh);
+                let held = self.held.len() / 2;
+                self.route(if hold { held } else { 0 });
                 true
             }
             None => false,
@@ -617,6 +706,69 @@ mod tests {
         let heard = rig.listen(96000);
         assert!(roughness(&heard) < 0.001);
         assert!((peak(&heard[90000..]) - full * 0.1).abs() < 0.001);
+    }
+
+    /// A constant level, to tell how items are mixed.
+    fn constant(rate: u32, frames: u32, level: f32) -> Vec<u8> {
+        let mut out = tone(rate, 0..frames);
+        let sample = ((level * 32768.0) as i16).to_le_bytes();
+        for old in out[44..].as_chunks_mut::<2>().0 {
+            *old = sample;
+        }
+        out
+    }
+
+    #[test]
+    fn items_overlap_when_wanted() {
+        // The second needs resampling, the third belongs to its album.
+        for rate in [48000, 44100] {
+            let mut rig = Rig::new();
+            let second = Duration::from_secs(1);
+            rig.engine.shared.set_crossfade(second);
+            let two = Duration::from_secs(2);
+            let first = item(1, "wav", constant(48000, 96000, 0.5)).with_length(two);
+            rig.engine.handle(Command::Play(first, Duration::ZERO));
+            let next = item(2, "wav", constant(rate, rate * 2, 0.25)).with_length(two);
+            rig.engine.handle(Command::SetNext(Some(next)));
+            let heard = rig.listen(48000 + 2400);
+            assert_eq!(rig.position_ms(), 50, "the second starts a second early");
+            assert_eq!(rig.events(), [Event::Started(1), Event::Started(2)]);
+            let last = item(3, "wav", constant(48000, 48000, 0.25)).with_length(second);
+            rig.engine
+                .handle(Command::SetNext(Some(last.with_gapless(true))));
+            let rest = rig.listen(96000 - 2400 + 48000 + 9600);
+            let heard: Vec<f32> = heard.into_iter().chain(rest).collect();
+
+            let near = |at: usize, level: f32| {
+                assert!((heard[at] - level).abs() < 0.01, "{at}: {}", heard[at]);
+            };
+            near(47000, 0.5);
+            near(72000, 0.75 * 0.5f32.sqrt());
+            near(97000, 0.25);
+            // Two seconds from its start, the album goes on at once.
+            for at in [143_500, 143_990, 144_010, 144_500, 191_000] {
+                near(at, 0.25);
+            }
+            near(192_100, 0.0);
+            assert_eq!(rig.events(), [Event::Started(3), Event::Finished(3)]);
+        }
+    }
+
+    #[test]
+    fn an_item_shorter_than_the_overlap_is_heard_whole() {
+        let mut rig = Rig::new();
+        rig.engine.shared.set_crossfade(Duration::from_secs(1));
+        let first = item(1, "wav", constant(48000, 96000, 0.5)).with_length(Duration::from_secs(2));
+        rig.engine.handle(Command::Play(first, Duration::ZERO));
+        let short = Duration::from_millis(500);
+        let next = item(2, "wav", constant(48000, 24000, 0.25)).with_length(short);
+        rig.engine.handle(Command::SetNext(Some(next)));
+        rig.listen(48000 + 2400);
+        assert_eq!(rig.events(), [Event::Started(1), Event::Started(2)]);
+        let heard = rig.listen(48000);
+        assert!(heard[44000] > 0.0, "the first fades out to its end");
+        assert_eq!(heard[46000], 0.0);
+        assert_eq!(rig.events(), [Event::Finished(2)]);
     }
 
     #[test]

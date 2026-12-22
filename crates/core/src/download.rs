@@ -10,6 +10,7 @@ use std::thread;
 use std::time::Duration;
 
 use crate::cache::Cache;
+use crate::media::{Embedded, read_embedded};
 use crate::{Catbox, Error, FileName, Track};
 
 const ATTEMPTS: u32 = 4;
@@ -94,6 +95,18 @@ impl Downloader {
             position: 0,
             cancel,
         })
+    }
+
+    /// Cover and lyrics of a track. If it is not on disk, only its start is
+    /// fetched, which nearly always has them.
+    pub fn peek(&self, track: &Track) -> crate::Result<Embedded> {
+        const START: u64 = 3 * 1024 * 1024;
+        if let Some(path) = self.inner.cache.get(&track.file) {
+            let file = File::open(&path).map_err(|e| Error::file(&path, e))?;
+            return Ok(read_embedded(file).unwrap_or_default());
+        }
+        let start = self.inner.catbox.read_start(&track.file, START)?;
+        Ok(read_embedded(io::Cursor::new(start)).unwrap_or_default())
     }
 
     fn start(&self, track: &Track) -> Arc<Progress> {

@@ -1,0 +1,101 @@
+import { ListView } from "std-widgets.slint";
+import { Icons, Theme } from "theme.slint";
+
+export struct TileRow {
+    title: string,
+    details: string,
+    cover: image,
+}
+
+component Tile inherits Rectangle {
+    in property <TileRow> tile;
+    // Artists are round.
+    in property <bool> round;
+    callback open();
+    accessible-role: button;
+    accessible-label: tile.title + ", " + tile.details;
+    accessible-action-default => { root.open(); }
+    Rectangle {
+        x: 5px;
+        y: 5px;
+        width: parent.width - 10px;
+        height: parent.height - 10px;
+        border-radius: 10px;
+        background: area.has-hover ? Theme.raised : transparent;
+        animate background { duration: Theme.fade; }
+        picture := Rectangle {
+            x: 8px;
+            y: 8px;
+            width: parent.width - 16px;
+            height: self.width;
+            border-radius: root.round ? self.width / 2 : max(4px, min(Theme.cover-rounding, 14px));
+            background: Theme.raised;
+            clip: true;
+            Path {
+                width: 34%;
+                height: 34%;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                commands: Icons.note;
+                fill: Theme.line;
+            }
+            Image {
+                width: 100%;
+                height: 100%;
+                source: root.tile.cover;
+                image-fit: ImageFit.cover;
+            }
+        }
+        Text {
+            x: 10px;
+            y: picture.height + 16px;
+            width: parent.width - 20px;
+            text: root.tile.title;
+            color: Theme.text;
+            font-weight: 600;
+            overflow: elide;
+            horizontal-alignment: root.round ? center : left;
+        }
+        Text {
+            x: 10px;
+            y: picture.height + 36px;
+            width: parent.width - 20px;
+            text: root.tile.details;
+            color: Theme.dim;
+            font-size: 11px;
+            overflow: elide;
+            horizontal-alignment: root.round ? center : left;
+        }
+    }
+    area := TouchArea { mouse-cursor: pointer; clicked => { root.open(); } }
+}
+
+// Albums or artists. Only the rows in sight exist.
+export component TileGrid inherits Rectangle {
+    in property <[TileRow]> tiles;
+    in property <bool> round;
+    callback open(int);
+    property <int> columns: max(2, floor((root.width - 16px) / 160px));
+    property <length> side: (root.width - 16px) / columns;
+    ListView {
+        width: root.width;
+        height: root.height;
+        for row in ceil(root.tiles.length / root.columns): Rectangle {
+            height: root.side + 44px;
+            for column in root.columns: Rectangle {
+                property <int> index: row * root.columns + column;
+                x: 8px + column * root.side;
+                y: 0;
+                width: root.side;
+                height: parent.height;
+                if index < root.tiles.length: Tile {
+                    width: 100%;
+                    height: 100%;
+                    tile: root.tiles[index];
+                    round: root.round;
+                    open => { root.open(index); }
+                }
+            }
+        }
+    }
+}

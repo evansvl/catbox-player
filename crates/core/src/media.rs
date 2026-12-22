@@ -66,6 +66,8 @@ pub fn read_embedded(source: impl Read + Seek) -> Option<Embedded> {
     let file = lofty::probe::Probe::new(std::io::BufReader::new(source))
         .guess_file_type()
         .ok()?
+        // These need the whole file, which may not be there.
+        .options(lofty::config::ParseOptions::new().read_properties(false))
         .read()
         .ok()?;
     let pictures = || file.tags().iter().flat_map(|tag| tag.pictures());

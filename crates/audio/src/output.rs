@@ -17,6 +17,8 @@ pub(crate) struct Shared {
     /// Gains of the equalizer in dB, and the factor that makes room for them.
     bands: [AtomicU32; BANDS],
     headroom: AtomicU32,
+    /// How long tracks overlap, in milliseconds.
+    crossfade: AtomicU32,
     /// Frames taken out of the ring so far, heard or discarded.
     pub consumed: AtomicU64,
     /// Frames before this one are thrown away unheard.
@@ -31,6 +33,7 @@ impl Default for Shared {
             gain: AtomicU32::new(1f32.to_bits()),
             bands: Default::default(),
             headroom: AtomicU32::new(1f32.to_bits()),
+            crossfade: AtomicU32::new(0),
             consumed: AtomicU64::new(0),
             discard_until: AtomicU64::new(0),
             device_lost: AtomicBool::new(false),
@@ -56,6 +59,15 @@ impl Shared {
             band.store(gain.to_bits(), Ordering::Relaxed);
         }
         self.headroom.store(headroom.to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn set_crossfade(&self, length: Duration) {
+        let length = u32::try_from(length.as_millis()).unwrap_or(u32::MAX);
+        self.crossfade.store(length, Ordering::Relaxed);
+    }
+
+    pub fn crossfade(&self) -> Duration {
+        Duration::from_millis(self.crossfade.load(Ordering::Relaxed).into())
     }
 
     fn band(&self, index: usize) -> f32 {

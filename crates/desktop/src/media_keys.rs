@@ -32,6 +32,10 @@ impl MediaKeys {
         Self(controls.attach(on_event).is_ok().then_some(controls))
     }
 
+    pub fn works(&self) -> bool {
+        self.0.is_some()
+    }
+
     /// `cover` is a `file://` address of a picture.
     pub fn show_track(&mut self, track: Option<&Track>, cover: Option<&str>) {
         if let Some(controls) = &mut self.0 {

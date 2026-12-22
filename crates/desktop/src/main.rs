@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod autostart;
+mod discord;
 mod leveling;
 mod looks;
 mod media_keys;
@@ -8,6 +10,8 @@ mod playback;
 mod queue;
 mod secrets;
 mod style;
+mod update;
+mod windows;
 mod worker;
 
 // Generated code is outside our control.
@@ -33,6 +37,9 @@ struct Cli {
     /// Test server used instead of catbox.moe.
     #[arg(long, env = "CATBOX_PLAYER_SERVER", hide = true)]
     server: Option<String>,
+    /// Start near the clock, without a window.
+    #[arg(long)]
+    hidden: bool,
 }
 
 fn main() {
@@ -60,5 +67,5 @@ fn run() -> Result<()> {
         site: url.clone(),
         files: url,
     });
-    app::run(&dir, endpoints)
+    app::run(&dir, endpoints, cli.hidden)
 }

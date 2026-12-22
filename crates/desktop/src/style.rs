@@ -79,10 +79,15 @@ pub enum Action {
     Queue,
     Maximize,
     Minimize,
+    Mini,
+    FullScreen,
+    Statistics,
+    Settings,
     Close,
+    Quit,
 }
 
-const ACTIONS: [(&str, Action); 21] = [
+const ACTIONS: [(&str, Action); 26] = [
     ("play-pause", Action::PlayPause),
     ("next", Action::Next),
     ("previous", Action::Previous),
@@ -103,7 +108,12 @@ const ACTIONS: [(&str, Action); 21] = [
     ("queue", Action::Queue),
     ("maximize", Action::Maximize),
     ("minimize", Action::Minimize),
+    ("mini", Action::Mini),
+    ("full-screen", Action::FullScreen),
+    ("statistics", Action::Statistics),
+    ("settings", Action::Settings),
     ("close", Action::Close),
+    ("quit", Action::Quit),
 ];
 
 const DEFAULT_KEYS: &str = "
@@ -118,6 +128,9 @@ bind = CTRL, F, search
 bind = CTRL, L, lyrics
 bind = CTRL, comma, customize
 bind = CTRL, E, sound
+bind = CTRL, M, mini
+bind = CTRL, Q, quit
+bind = , F11, full-screen
 ";
 
 /// Keys that have names; the rest are written as the character they type.
@@ -177,6 +190,8 @@ pub struct Style {
     pub accent: Accent,
 
     pub blur: Blur,
+    /// None to choose what suits the blur, see `window_opacity`.
+    pub opacity: Option<f32>,
     pub corners: Corners,
     pub wallpaper: Wallpaper,
     pub wallpaper_blur: f32,
@@ -226,6 +241,7 @@ impl Default for Style {
             error: rgb(0xf2777a),
             accent: Accent::Fixed(rgb(0xf2b544)),
             blur: Blur::None,
+            opacity: None,
             corners: Corners::Round,
             wallpaper: Wallpaper::None,
             wallpaper_blur: 30.0,
@@ -280,6 +296,20 @@ impl Style {
     pub fn is_light(&self) -> bool {
         let Rgba(r, g, b, _) = self.popup;
         (u32::from(r) * 3 + u32::from(g) * 6 + u32::from(b)) / 10 > 140
+    }
+
+    /// How much of the colors of the window is left, and the rest shows what
+    /// is behind. Unless the look says it, a blur gets as much as it needs to be
+    /// seen; looks made for one have a background that is transparent already.
+    pub fn window_opacity(&self) -> f32 {
+        let opaque = self.background.colors.iter().all(|c| c.3 == 255);
+        let usual = match self.blur {
+            Blur::Acrylic if cfg!(windows) && opaque => 0.7,
+            // Only the faint colors of the desktop picture.
+            Blur::Mica if cfg!(windows) && opaque => 0.35,
+            _ => 1.0,
+        };
+        self.opacity.unwrap_or(usual)
     }
 
     /// Reads a look. Lines that make no sense are skipped and reported, and
@@ -363,6 +393,12 @@ impl Style {
                         ("mica", Blur::Mica),
                     ],
                 )?
+            }
+            ("window", "opacity") => {
+                self.opacity = match value {
+                    "auto" => None,
+                    _ => Some(number(value, 0.0..=1.0)?),
+                }
             }
             ("window", "corners") => {
                 self.corners = one_of(
@@ -589,6 +625,39 @@ pub fn latin(key: char) -> char {
     at.and_then(|at| LATIN.chars().nth(at)).unwrap_or(key)
 }
 
+/// Changes one setting in the text of a look, and leaves the rest as it is.
+pub fn with_setting(text: &str, section: &str, name: &str, value: &str) -> String {
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    let mut inside = false;
+    let (mut start, mut found) = (None, None);
+    for (i, line) in lines.iter().enumerate() {
+        let line = without_comment(line).trim();
+        if let Some(opened) = line.strip_suffix('{') {
+            inside = opened.trim().eq_ignore_ascii_case(section);
+            if inside {
+                start = Some(i);
+            }
+        } else if line == "}" {
+            inside = false;
+        } else if inside
+            && let Some((known, _)) = line.split_once('=')
+            && known.trim().eq_ignore_ascii_case(name)
+        {
+            // The last one is the one that counts.
+            found = Some(i);
+        }
+    }
+    let setting = format!("    {name} = {value}");
+    match (found, start) {
+        (Some(i), _) => lines[i] = setting,
+        (None, Some(i)) => lines.insert(i + 1, setting),
+        (None, None) => {
+            lines.push(format!("\n{section} {{\n{setting}\n}}"));
+        }
+    }
+    lines.join("\n") + "\n"
+}
+
 /// The settings for keys belong to the person rather than to the look, so they
 /// move along when another look is chosen, unless it brings its own.
 pub fn keep_keys(old: &str, new: &str) -> String {
@@ -672,6 +741,37 @@ mod tests {
             text.push_str("$a = $a$a$a$a\n");
         }
         Style::parse(&text);
+    }
+
+    #[test]
+    fn one_setting_changes_and_the_rest_stays() {
+        let set = |text| with_setting(text, "window", "blur", "mica");
+        assert_eq!(
+            set("# Mine\nwindow {\n    blur = none\n    corners = small\n}\n"),
+            "# Mine\nwindow {\n    blur = mica\n    corners = small\n}\n"
+        );
+        // The blur of a wallpaper is another one.
+        let other = "wallpaper {\n    blur = 30\n}\n";
+        assert_eq!(
+            set(other),
+            format!("{other}\nwindow {{\n    blur = mica\n}}\n")
+        );
+        for text in ["", "window {\n}\n", "blur = 1", other] {
+            assert_eq!(Style::parse(&set(text)).0.blur, Blur::Mica);
+        }
+    }
+
+    #[test]
+    fn opacity_suits_the_blur_unless_given() {
+        let opacity = |text| Style::parse(text).0.window_opacity();
+        assert_eq!(opacity(""), 1.0);
+        assert_eq!(opacity("window {\n opacity = 0.5\n}"), 0.5);
+        assert_eq!(opacity("window {\n blur = mica\n opacity = 0.9\n}"), 0.9);
+        if cfg!(windows) {
+            assert!(opacity("window {\n blur = mica\n}") < 1.0);
+        }
+        let clear = "colors {\n background = #00000080\n}\nwindow {\n blur = mica\n}";
+        assert_eq!(opacity(clear), 1.0);
     }
 
     #[test]

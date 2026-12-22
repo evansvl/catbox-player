@@ -13,6 +13,7 @@ pub mod library;
 pub mod lyrics;
 pub mod media;
 pub mod model;
+pub mod plays;
 mod store;
 pub mod sync;
 
@@ -22,4 +23,5 @@ pub use download::{Downloader, TrackReader};
 pub use error::{Error, Result};
 pub use library::{AddOutcome, Library};
 pub use model::{FileName, Loudness, Playlist, Track};
+pub use plays::{Period, Plays};
 pub use sync::SyncReport;

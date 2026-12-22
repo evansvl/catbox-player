@@ -1,4 +1,4 @@
-import { Theme } from "theme.slint";
+import { Icons, Theme } from "theme.slint";
 
 // An area of the window, with the border and corners of the look.
 export component Card inherits Rectangle {
@@ -14,6 +14,7 @@ export component IconButton {
     in property <string> badge;
     in property <length> icon-size: 18px;
     callback clicked <=> area.clicked;
+    callback scrolled <=> area.scroll-event;
     width: 34px;
     height: 34px;
     accessible-role: button;
@@ -51,6 +52,7 @@ export component Bar {
     in property <bool> live;
     in property <string> label;
     callback changed(float);
+    callback scrolled <=> area.scroll-event;
     property <float> dragged;
     out property <bool> dragging: area.pressed;
     out property <float> shown: area.pressed ? dragged : value;
@@ -93,64 +95,134 @@ export component Bar {
     }
 }
 
+// The volume behind a button, for when there is no room for a slider. The
+// wheel works over the button as well.
+export component VolumeButton {
+    in property <float> value;
+    callback changed(float);
+    callback scrolled <=> button.scrolled;
+    width: 34px;
+    height: 34px;
+    button := IconButton {
+        label: "Volume";
+        icon: root.value == 0 ? Icons.muted : Icons.volume;
+        clicked => { popup.show(); }
+    }
+    popup := PopupWindow {
+        width: 210px;
+        height: 46px;
+        x: root.width - self.width;
+        y: Theme.player-on-top ? root.height + 8px : -self.height - 8px;
+        close-policy: close-on-click-outside;
+        Rectangle {
+            background: Theme.popup;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: Theme.line;
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 10px;
+                spacing: 8px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    Bar {
+                        label: "Volume level";
+                        live: true;
+                        value: root.value;
+                        changed(value) => { root.changed(value); }
+                        scrolled(event) => { root.scrolled(event) }
+                    }
+                }
+                Text {
+                    text: round(root.value * 100) + "%";
+                    color: Theme.dim;
+                    font-size: 12px;
+                    width: 36px;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}
+
 // A list in the title bar.
 export component Tab {
     in property <string> text;
     in property <int> count: -1;
     in property <bool> selected;
-    // As opposed to a list that is always there.
-    in property <bool> is-playlist;
-    callback clicked <=> area.clicked;
-    callback rename();
-    callback remove();
+    // Faded while it is being dragged.
+    in property <bool> lifted;
+    // Where a dragged tab would go.
+    in property <bool> drop-before;
+    in property <bool> drop-after;
+    callback clicked();
+    // These get places in the window.
+    callback menu(length, length);
+    callback dragged(length);
+    callback dropped();
+    callback scrolled(length);
+    property <bool> dragging;
     height: Theme.bar;
     width: min(200px, words.preferred-width + number.preferred-width + 30px);
     accessible-role: tab;
     accessible-label: text;
     accessible-item-selected: selected;
-    accessible-action-default => { area.clicked(); }
+    accessible-action-default => { root.clicked(); }
+    opacity: lifted ? 0.4 : 1;
 
-    ContextMenuArea {
-        enabled: root.is-playlist;
-        Menu {
-            MenuItem {
-                title: "Rename\u{2026}";
-                activated => { root.rename(); }
-            }
-            MenuItem {
-                title: "Delete playlist\u{2026}";
-                activated => { root.remove(); }
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { if (!root.dragging) { root.clicked(); } }
+        moved => {
+            if (abs(self.mouse-x - self.pressed-x) > 6px) { root.dragging = true; }
+            if (root.dragging) { root.dragged(self.absolute-position.x + self.mouse-x); }
+        }
+        scroll-event(event) => {
+            root.scrolled(event.delta-x + event.delta-y);
+            accept
+        }
+        pointer-event(event) => {
+            if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) { root.dragging = false; }
+            if (root.dragging && (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel)) { root.dropped(); }
+            if (event.button == PointerEventButton.right && event.kind == PointerEventKind.down) {
+                root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
             }
         }
-        area := TouchArea { mouse-cursor: pointer; }
+    }
+    Rectangle {
+        background: root.selected ? Theme.raised : area.has-hover ? Theme.raised.transparentize(0.5) : transparent;
+        animate background { duration: Theme.fade; }
         Rectangle {
-            background: root.selected ? Theme.raised : area.has-hover ? Theme.raised.transparentize(0.5) : transparent;
-            animate background { duration: Theme.fade; }
-            Rectangle {
-                y: 0;
-                height: 2px;
-                background: root.selected ? Theme.accent : transparent;
+            y: 0;
+            height: 2px;
+            background: root.selected ? Theme.accent : transparent;
+        }
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            spacing: 6px;
+            words := Text {
+                text: root.text;
+                color: root.selected ? Theme.text : Theme.dim;
+                font-weight: 600;
+                font-size: 12px;
+                vertical-alignment: center;
+                overflow: elide;
             }
-            HorizontalLayout {
-                padding-left: 12px;
-                padding-right: 12px;
-                spacing: 6px;
-                words := Text {
-                    text: root.text;
-                    color: root.selected ? Theme.text : Theme.dim;
-                    font-weight: 600;
-                    font-size: 12px;
-                    vertical-alignment: center;
-                    overflow: elide;
-                }
-                number := Text {
-                    text: root.count < 0 ? "" : root.count;
-                    color: Theme.faint;
-                    font-size: 11px;
-                    vertical-alignment: center;
-                }
+            number := Text {
+                text: root.count < 0 ? "" : root.count;
+                color: Theme.faint;
+                font-size: 11px;
+                vertical-alignment: center;
             }
         }
+    }
+    if drop-before || drop-after: Rectangle {
+        x: root.drop-before ? 0px : root.width - self.width;
+        width: 2px;
+        background: Theme.accent;
     }
 }
 
@@ -178,32 +250,93 @@ export component Dialog inherits Rectangle {
         }
         Rectangle {
             width: min(460px, root.width - 40px);
-            height: content.preferred-height;
+            height: min(content.preferred-height, root.height - 16px);
             border-radius: 10px;
             background: Theme.popup;
             border-width: 1px;
             border-color: Theme.line;
-            content := VerticalLayout {
-                padding: 22px;
-                spacing: 14px;
-                HorizontalLayout {
-                    Text {
-                        text: root.title;
-                        color: Theme.text;
-                        font-size: 18px;
-                        font-weight: 600;
-                        vertical-alignment: center;
-                        horizontal-stretch: 1;
+            // Scrolls with the wheel in a low window. Dragging is left to the
+            // sliders inside.
+            Flickable {
+                interactive: false;
+                content-width: self.width;
+                content-height: content.preferred-height;
+                content := VerticalLayout {
+                    padding: 22px;
+                    spacing: 14px;
+                    HorizontalLayout {
+                        Text {
+                            text: root.title;
+                            color: Theme.text;
+                            font-size: 18px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+                        if root.closable: IconButton {
+                            label: "Close";
+                            icon: "M5 6.4 L6.4 5 L12 10.6 L17.6 5 L19 6.4 L13.4 12 L19 17.6 L17.6 19 L12 13.4 L6.4 19 L5 17.6 L10.6 12 Z";
+                            icon-size: 14px;
+                            clicked => { root.close(); }
+                        }
                     }
-                    if root.closable: IconButton {
-                        label: "Close";
-                        icon: "M5 6.4 L6.4 5 L12 10.6 L17.6 5 L19 6.4 L13.4 12 L19 17.6 L17.6 19 L12 13.4 L6.4 19 L5 17.6 L10.6 12 Z";
-                        icon-size: 14px;
-                        clicked => { root.close(); }
-                    }
+                    @children
                 }
-                @children
             }
         }
     }
+}
+
+// One of a few, side by side.
+export component Choice {
+    in property <string> text;
+    in property <bool> selected;
+    callback clicked <=> area.clicked;
+    height: 30px;
+    min-width: 0;
+    preferred-width: 0;
+    horizontal-stretch: 1;
+    accessible-role: radio-button;
+    accessible-label: text;
+    accessible-checkable: true;
+    accessible-checked: selected;
+    accessible-action-default => { area.clicked(); }
+    Rectangle {
+        border-radius: 6px;
+        background: root.selected ? Theme.accent : area.has-hover ? Theme.line : Theme.raised;
+        animate background { duration: Theme.fade; }
+    }
+    Text {
+        text: root.text;
+        color: root.selected ? Theme.popup : Theme.text;
+        font-weight: root.selected ? 600 : 400;
+    }
+    area := TouchArea { mouse-cursor: pointer; }
+}
+
+export component Toggle {
+    in property <string> label;
+    in property <bool> on;
+    callback toggled();
+    width: 38px;
+    accessible-role: switch;
+    accessible-label: label;
+    accessible-checkable: true;
+    accessible-checked: on;
+    accessible-action-default => { root.toggled(); }
+    Rectangle {
+        height: 20px;
+        border-radius: 10px;
+        background: root.on ? Theme.accent : Theme.raised;
+        animate background { duration: Theme.fade; }
+        Rectangle {
+            x: root.on ? parent.width - self.width - 3px : 3px;
+            width: 14px;
+            height: 14px;
+            border-radius: 7px;
+            background: root.on ? Theme.popup : Theme.dim;
+            animate x { duration: Theme.fade; }
+        }
+    }
+    TouchArea { mouse-cursor: pointer; clicked => { root.toggled(); } }
 }

@@ -1,6 +1,6 @@
-import { Button, TextEdit } from "std-widgets.slint";
-import { Fill, Icons, Theme } from "theme.slint";
-import { IconButton } from "widgets.slint";
+import { Button, ScrollView, TextEdit } from "std-widgets.slint";
+import { Fill, Theme } from "theme.slint";
+import { Bar, Choice } from "widgets.slint";
 
 export struct LookRow {
     name: string,
@@ -9,74 +9,116 @@ export struct LookRow {
     accent: color,
 }
 
-// The look as text, beside the player so that changes are seen at once.
+// The look as text. The player shows changes at once.
 export component LooksPanel inherits Rectangle {
     in property <[LookRow]> looks;
     in-out property <string> text;
     in property <string> problems;
+    // What the window is made of: 0 plain, 1 acrylic, 2 mica.
+    in property <int> material;
+    in property <bool> has-materials;
+    callback choose-material(int);
+    // How much of the window's colors is left, from 0 to 1.
+    in property <float> window-opacity;
+    callback choose-opacity(float);
     callback edited(string);
     callback choose(int);
     callback import();
     callback save();
-    callback close();
 
-    background: Theme.popup;
-    Rectangle { x: 0; width: 1px; background: Theme.line; }
+    // Looks to choose from stand in rows, so that all of them are seen.
+    property <length> space: 6px;
+    property <length> shelf-width: root.width;
+    property <int> columns: max(1, floor((shelf-width + space) / (88px + space)));
+    property <length> chip-width: (shelf-width - (columns - 1) * space) / columns;
+    property <length> chip-height: 40px;
+    property <length> all-rows: ceil(looks.length / columns) * (chip-height + space) - space;
+
+    forward-focus: editor;
 
     VerticalLayout {
-        padding: 14px;
+        // Placed by hand: the shelf of looks depends on the height.
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
         spacing: 10px;
-        HorizontalLayout {
-            Text {
-                text: "Customize";
-                color: Theme.text;
-                font-size: 16px;
-                font-weight: 600;
-                vertical-alignment: center;
-                horizontal-stretch: 1;
-            }
-            IconButton {
-                label: "Close the editor";
-                icon: Icons.close;
-                icon-size: 13px;
-                clicked => { root.close(); }
-            }
-        }
-        Flickable {
-            height: 58px;
-            content-width: max(self.width, chips.preferred-width);
-            content-height: self.height;
-            chips := HorizontalLayout {
-                x: 0;
-                alignment: start;
-                spacing: 8px;
-                for look[i] in root.looks: Rectangle {
-                    width: max(76px, name.preferred-width + 20px);
-                    border-radius: 8px;
-                    border-width: 1px;
-                    border-color: chip-area.has-hover ? look.accent : Theme.line;
-                    background: Theme.preview(look.background);
-                    accessible-role: button;
-                    accessible-label: "Look " + look.name;
-                    accessible-action-default => { root.choose(i); }
-                    VerticalLayout {
-                        padding: 10px;
-                        alignment: space-between;
-                        name := Text {
-                            text: look.name;
-                            color: look.text;
-                            font-size: 12px;
-                        }
-                        HorizontalLayout {
-                            alignment: start;
-                            Rectangle { width: 28px; height: 4px; border-radius: 2px; background: look.accent; }
-                        }
+        ScrollView {
+            // Leaves room for the text in a low window.
+            height: min(root.all-rows, max(root.chip-height, root.height * 0.45));
+            content-width: self.width;
+            content-height: root.all-rows;
+            for look[i] in root.looks: Rectangle {
+                x: mod(i, root.columns) * (root.chip-width + root.space);
+                y: floor(i / root.columns) * (root.chip-height + root.space);
+                width: root.chip-width;
+                height: root.chip-height;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: chip-area.has-hover ? look.accent : Theme.line;
+                background: Theme.preview(look.background);
+                accessible-role: button;
+                accessible-label: "Look " + look.name;
+                accessible-action-default => { root.choose(i); }
+                VerticalLayout {
+                    padding: 8px;
+                    alignment: space-between;
+                    Text {
+                        text: look.name;
+                        color: look.text;
+                        font-size: 11px;
+                        overflow: elide;
                     }
-                    chip-area := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.choose(i); }
+                    HorizontalLayout {
+                        alignment: start;
+                        Rectangle { width: 24px; height: 3px; border-radius: 1.5px; background: look.accent; }
                     }
                 }
+                chip-area := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.choose(i); }
+                }
+            }
+        }
+        if root.has-materials: HorizontalLayout {
+            spacing: 6px;
+            Text {
+                text: "Window";
+                color: Theme.dim;
+                vertical-alignment: center;
+                width: 56px;
+            }
+            for name[i] in ["Plain", "Acrylic", "Mica"]: Choice {
+                text: name;
+                selected: root.material == i;
+                clicked => { root.choose-material(i); }
+            }
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            Text {
+                text: "Opacity";
+                color: Theme.dim;
+                vertical-alignment: center;
+                width: 56px;
+            }
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                Bar {
+                    label: "Window opacity";
+                    live: true;
+                    value: root.window-opacity;
+                    // With less, nothing of the window would be left to see.
+                    changed(value) => { root.choose-opacity(max(0.1, round(value * 100) / 100)); }
+                }
+            }
+            Text {
+                text: round(root.window-opacity * 100) + "%";
+                color: Theme.dim;
+                width: 42px;
+                horizontal-alignment: right;
+                vertical-alignment: center;
             }
         }
         editor := TextEdit {
@@ -106,5 +148,4 @@ export component LooksPanel inherits Rectangle {
             Button { text: "Save as…"; clicked => { root.save(); } }
         }
     }
-    init => { editor.focus(); }
 }

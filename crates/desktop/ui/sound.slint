@@ -1,59 +1,6 @@
 import { ComboBox } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Bar } from "widgets.slint";
-
-component Choice {
-    in property <string> text;
-    in property <bool> selected;
-    callback clicked <=> area.clicked;
-    height: 30px;
-    min-width: 0;
-    preferred-width: 0;
-    horizontal-stretch: 1;
-    accessible-role: radio-button;
-    accessible-label: text;
-    accessible-checkable: true;
-    accessible-checked: selected;
-    accessible-action-default => { area.clicked(); }
-    Rectangle {
-        border-radius: 6px;
-        background: root.selected ? Theme.accent : area.has-hover ? Theme.line : Theme.raised;
-        animate background { duration: Theme.fade; }
-    }
-    Text {
-        text: root.text;
-        color: root.selected ? Theme.popup : Theme.text;
-        font-weight: root.selected ? 600 : 400;
-    }
-    area := TouchArea { mouse-cursor: pointer; }
-}
-
-component Toggle {
-    in property <string> label;
-    in property <bool> on;
-    callback toggled();
-    width: 38px;
-    accessible-role: switch;
-    accessible-label: label;
-    accessible-checkable: true;
-    accessible-checked: on;
-    accessible-action-default => { root.toggled(); }
-    Rectangle {
-        height: 20px;
-        border-radius: 10px;
-        background: root.on ? Theme.accent : Theme.raised;
-        animate background { duration: Theme.fade; }
-        Rectangle {
-            x: root.on ? parent.width - self.width - 3px : 3px;
-            width: 14px;
-            height: 14px;
-            border-radius: 7px;
-            background: root.on ? Theme.popup : Theme.dim;
-            animate x { duration: Theme.fade; }
-        }
-    }
-    TouchArea { mouse-cursor: pointer; clicked => { root.toggled(); } }
-}
+import { Bar, Choice, Toggle } from "widgets.slint";
 
 // One band of the equalizer. A double click sets it back to zero.
 component Band {
@@ -138,6 +85,9 @@ export component SoundSettings inherits VerticalLayout {
     in property <[float]> bands;
     in property <[string]> presets;
     in-out property <int> preset;
+    // How long tracks overlap, in seconds.
+    in property <int> crossfade;
+    callback set-crossfade(int);
     callback set-leveling(int);
     callback set-preamp(float);
     callback set-equalizer(bool);
@@ -172,6 +122,30 @@ export component SoundSettings inherits VerticalLayout {
             horizontal-alignment: right;
             vertical-alignment: center;
         }
+    }
+    Rectangle { height: 1px; background: Theme.line; }
+    HorizontalLayout {
+        spacing: 12px;
+        Text { text: "Crossfade"; color: Theme.text; font-weight: 600; vertical-alignment: center; }
+        Bar {
+            label: "Crossfade";
+            horizontal-stretch: 1;
+            live: true;
+            value: root.crossfade / 12;
+            changed(value) => { root.set-crossfade(round(value * 12)); }
+        }
+        Text {
+            text: root.crossfade == 0 ? "Off" : root.crossfade + " s";
+            color: Theme.dim;
+            width: 54px;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+    }
+    Text {
+        text: "Tracks that follow each other on an album are not mixed.";
+        color: Theme.faint;
+        font-size: 11px;
     }
     Rectangle { height: 1px; background: Theme.line; }
     HorizontalLayout {

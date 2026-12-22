@@ -487,3 +487,66 @@ mod streaming {
         assert_eq!(left, [true, true, false, false]);
     }
 }
+
+#[test]
+fn listening_on_two_devices_adds_up() {
+    use catbox_core::Period;
+    use std::time::Duration;
+
+    let server = FakeCatbox::start(HASH);
+    let (mut a, mut b, account) = pair(&server);
+    let file: FileName = "a.mp3".parse().unwrap();
+    let minute = Duration::from_secs(60);
+    a.library.add_listening(&file, minute, true, 1000).unwrap();
+    b.library.add_listening(&file, minute, true, 2000).unwrap();
+    b.library.add_listening(&file, minute, false, 1500).unwrap();
+    a.sync(&account);
+    b.sync(&account);
+    a.sync(&account);
+    for device in [&a, &b] {
+        let plays = device.library.plays(Period::AllTime).unwrap()[&file];
+        assert_eq!((plays.count, plays.seconds, plays.last), (2, 180, 2000));
+    }
+}
+
+#[test]
+fn a_shared_playlist_follows_changes_and_can_be_taken_back() {
+    let server = FakeCatbox::start(HASH);
+    let mut device = Device::new(&server);
+    let tracks = [device.upload(1), device.upload(2)];
+    let mut playlist = device.library.create_playlist("Mix").unwrap();
+    assert!(
+        device
+            .library
+            .share_playlist(&playlist.id, &device.catbox)
+            .is_err()
+    );
+
+    playlist.tracks.push(tracks[0].file.clone());
+    device.library.save_playlist(&playlist).unwrap();
+    let url = device
+        .library
+        .share_playlist(&playlist.id, &device.catbox)
+        .unwrap();
+    let album = url.rsplit('/').next().unwrap().to_owned();
+    assert_eq!(server.state().albums[&album], [tracks[0].file.to_string()]);
+
+    let mut playlist = device.library.playlists().unwrap().remove(0);
+    assert_eq!(playlist.shared.as_deref(), Some(album.as_str()));
+    playlist.tracks.push(tracks[1].file.clone());
+    device.library.save_playlist(&playlist).unwrap();
+    let again = device
+        .library
+        .share_playlist(&playlist.id, &device.catbox)
+        .unwrap();
+    assert_eq!(again, url, "the address stays");
+    assert_eq!(server.state().albums[&album].len(), 2);
+
+    device
+        .library
+        .stop_sharing(&playlist.id, &device.catbox)
+        .unwrap();
+    assert!(server.state().albums.is_empty());
+    assert_eq!(device.library.playlists().unwrap()[0].shared, None);
+    assert_eq!(server.state().files.len(), 2, "tracks stay");
+}

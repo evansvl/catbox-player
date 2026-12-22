@@ -1,0 +1,142 @@
+import { Icons, Theme } from "theme.slint";
+
+// One choice in a menu.
+export component MenuLine {
+    in property <string> icon;
+    in property <string> title;
+    in property <bool> enabled: true;
+    // For what cannot be undone.
+    in property <bool> danger;
+    // Leads to more choices.
+    in property <bool> opens;
+    in property <bool> checked;
+    callback clicked();
+    height: 32px;
+    opacity: enabled ? 1 : 0.4;
+    accessible-role: button;
+    accessible-label: title;
+    accessible-enabled: enabled;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+    property <color> lit: danger ? Theme.error : Theme.accent;
+
+    Rectangle {
+        border-radius: 7px;
+        background: !area.has-hover ? transparent : root.danger ? Theme.error.transparentize(0.85) : Theme.raised;
+    }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 11px;
+        VerticalLayout {
+            alignment: center;
+            Path {
+                width: 15px;
+                height: 15px;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                commands: root.icon;
+                fill: area.has-hover ? root.lit : Theme.dim;
+            }
+        }
+        Text {
+            text: root.title;
+            color: root.danger && area.has-hover ? Theme.error : Theme.text;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        if root.opens || root.checked: VerticalLayout {
+            alignment: center;
+            Path {
+                width: 12px;
+                height: 12px;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                commands: root.checked ? Icons.check : Icons.forward;
+                fill: root.checked ? Theme.accent : Theme.faint;
+            }
+        }
+    }
+    area := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component MenuDivider {
+    height: 9px;
+    Rectangle { x: 8px; width: parent.width - 16px; height: 1px; background: Theme.line; }
+}
+
+// What the menu is about.
+export component MenuHead {
+    in property <string> title;
+    in property <string> details;
+    VerticalLayout {
+        padding: 10px;
+        padding-top: 7px;
+        padding-bottom: 8px;
+        spacing: 2px;
+        Text {
+            text: root.title;
+            color: Theme.text;
+            font-weight: 600;
+            overflow: elide;
+            preferred-width: 0;
+        }
+        if root.details != "": Text {
+            text: root.details;
+            color: Theme.dim;
+            font-size: 11px;
+            overflow: elide;
+            preferred-width: 0;
+        }
+    }
+}
+
+// A menu at a place in the window, moved as needed to fit in. Drawn by the
+// player itself, so that it follows the look.
+export component Menu inherits Rectangle {
+    in property <length> at-x;
+    in property <length> at-y;
+    callback dismiss();
+    property <bool> shown;
+    width: 100%;
+    height: 100%;
+    init => { root.shown = true; }
+
+    TouchArea {
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) { root.dismiss(); }
+        }
+        scroll-event(event) => { EventResult.accept }
+    }
+    card := Rectangle {
+        width: clamp(content.preferred-width, 236px, 320px);
+        height: min(content.preferred-height, root.height - 12px);
+        x: clamp(root.at-x, 6px, max(6px, root.width - self.width - 6px));
+        y: clamp(root.at-y, 6px, max(6px, root.height - self.height - 6px)) + (root.shown ? 0px : -6px);
+        opacity: root.shown ? 1 : 0;
+        animate opacity { duration: Theme.fade; }
+        animate y { duration: Theme.fade; easing: ease-out; }
+        background: Theme.popup;
+        border-radius: clamp(Theme.rounding, 10px, 16px);
+        border-width: 1px;
+        border-color: Theme.line;
+        drop-shadow-blur: 24px;
+        drop-shadow-offset-y: 6px;
+        drop-shadow-color: #00000070;
+        // The gaps between choices do nothing.
+        TouchArea { }
+        Flickable {
+            interactive: false;
+            content-width: self.width;
+            content-height: content.preferred-height;
+            content := VerticalLayout {
+                padding: 6px;
+                @children
+            }
+        }
+    }
+}

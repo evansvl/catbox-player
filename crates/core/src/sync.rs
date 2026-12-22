@@ -101,7 +101,7 @@ pub(crate) fn create(store: &mut Store, cipher: &Cipher, catbox: &Catbox) -> Res
         .create_album(
             "catbox-player library",
             "Encrypted data of catbox-player. Do not edit or delete.",
-            &name,
+            std::slice::from_ref(&name),
         )
         .inspect_err(|error| {
             if matches!(error, Error::Rejected { .. }) {

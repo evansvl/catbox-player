@@ -4,18 +4,25 @@ use std::path::{Path, PathBuf};
 use std::{fs, io};
 
 use image::RgbaImage;
-use slint::{Color, ComponentHandle, Rgba8Pixel, SharedPixelBuffer};
+use slint::{Color, ComponentHandle, Global, Rgba8Pixel, SharedPixelBuffer, Window};
 
-use crate::style::{self, Accent, AlbumTitles, MAX_LENGTH, Rgba, Style};
-use crate::{AppWindow, Fill, LookRow, Theme};
+use crate::style::{self, Accent, AlbumTitles, Blur, Corners, MAX_LENGTH, Rgba, Style};
+use crate::{Fill, LookRow, Theme};
 
-const BUILT_IN: [(&str, &str); 7] = [
+const BUILT_IN: [(&str, &str); 14] = [
     ("Gold", include_str!("../looks/Gold.conf")),
-    ("Aurora", include_str!("../looks/Aurora.conf")),
+    ("Liquid Glass", include_str!("../looks/Liquid Glass.conf")),
     ("Glass", include_str!("../looks/Glass.conf")),
-    ("Neon", include_str!("../looks/Neon.conf")),
+    ("Aurora", include_str!("../looks/Aurora.conf")),
+    ("Catppuccin", include_str!("../looks/Catppuccin.conf")),
+    ("Tokyo Night", include_str!("../looks/Tokyo Night.conf")),
+    ("Rose Pine", include_str!("../looks/Rose Pine.conf")),
+    ("Dracula", include_str!("../looks/Dracula.conf")),
+    ("Nord", include_str!("../looks/Nord.conf")),
+    ("Gruvbox", include_str!("../looks/Gruvbox.conf")),
     ("Forest", include_str!("../looks/Forest.conf")),
     ("Mono", include_str!("../looks/Mono.conf")),
+    ("Latte", include_str!("../looks/Latte.conf")),
     ("Paper", include_str!("../looks/Paper.conf")),
 ];
 
@@ -133,14 +140,24 @@ pub fn row(look: &Look) -> LookRow {
 }
 
 /// Everything but the accent color and the wallpaper, which may need a cover.
-pub fn apply(style: &Style, ui: &AppWindow) {
+pub fn apply<T: ComponentHandle>(style: &Style, ui: &T)
+where
+    for<'a> Theme<'a>: Global<'a, T>,
+{
     let theme = ui.global::<Theme>();
     theme.set_light(style.is_light());
-    theme.set_background_fill(fill(&style.background));
-    theme.set_title_bar_fill(fill(&style.title_bar));
-    theme.set_list_fill(fill(&style.list));
-    theme.set_panel_fill(fill(&style.panel));
-    theme.set_player_fill(fill(&style.player));
+    // The areas lie on the background, so each of them has to let more through
+    // for what is behind to be seen under both.
+    let opacity = style.window_opacity();
+    let area = opacity.powi(3);
+    let background = faded(&style.background, opacity);
+    theme.set_see_through(background.colors.iter().any(|c| c.3 < 255));
+    theme.set_background_fill(fill(&background));
+    theme.set_title_bar_fill(fill(&faded(&style.title_bar, area)));
+    theme.set_list_fill(fill(&faded(&style.list, area)));
+    theme.set_panel_fill(fill(&faded(&style.panel, area)));
+    theme.set_player_fill(fill(&faded(&style.player, area)));
+    theme.set_tool_window(color(tool_background(style)));
     theme.set_border_fill(fill(&style.border));
     theme.set_popup(color(style.popup));
     theme.set_raised(color(style.raised));
@@ -149,7 +166,7 @@ pub fn apply(style: &Style, ui: &AppWindow) {
     theme.set_dim(color(style.dim));
     theme.set_faint(color(style.faint));
     theme.set_error(color(style.error));
-    theme.set_wallpaper_opacity(style.wallpaper_opacity);
+    theme.set_wallpaper_opacity(style.wallpaper_opacity * area);
     theme.set_font(style.font.as_str().into());
     theme.set_size(style.font_size);
     theme.set_lyrics_size(style.lyrics_size);
@@ -169,17 +186,15 @@ pub fn apply(style: &Style, ui: &AppWindow) {
     });
     theme.set_fade(style.fade as i64);
     theme.set_lyrics_scroll(style.lyrics_scroll as i64);
-    #[cfg(windows)]
-    color_menus(!style.is_light());
-    shape_window(style, ui);
 }
 
-/// Menus are drawn by Windows, light unless the program asks otherwise. There
-/// is no documented way to ask, but Explorer and many others rely on this one.
+/// Menus of text fields are drawn by Windows, light unless the program asks
+/// otherwise. There is no documented way to ask, but Explorer and many others
+/// rely on this one.
 /// Where it is missing, menus stay light.
 #[cfg(windows)]
 #[allow(unsafe_code)]
-fn color_menus(dark: bool) {
+pub fn color_menus(dark: bool) {
     use windows_sys::Win32::System::LibraryLoader::{
         GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
     };
@@ -211,37 +226,106 @@ fn color_menus(dark: bool) {
     }
 }
 
+/// What Windows draws around a window without a frame.
+#[derive(Clone, Copy)]
+pub struct Frame {
+    light: bool,
+    corners: Corners,
+    blur: Blur,
+}
+
+impl Frame {
+    pub fn new(style: &Style) -> Self {
+        Self {
+            light: style.is_light(),
+            corners: style.corners,
+            blur: style.blur,
+        }
+    }
+}
+
 /// Without a frame Windows leaves out the shadow and the round corners too.
-pub fn shape_window(style: &Style, ui: &AppWindow) {
+pub fn shape_window(frame: Frame, window: &Window) {
     #[cfg(windows)]
     {
-        use crate::style::{Blur, Corners};
         use slint::winit_030::WinitWindowAccessor;
         use slint::winit_030::winit::platform::windows::{
             BackdropType, CornerPreference, WindowExtWindows,
         };
         use slint::winit_030::winit::window::Theme;
-        ui.window().with_winit_window(|window| {
+        window.with_winit_window(|window| {
             window.set_undecorated_shadow(true);
             // Menus and what shows through the window follow it.
-            window.set_theme(Some(match style.is_light() {
+            window.set_theme(Some(match frame.light {
                 true => Theme::Light,
                 false => Theme::Dark,
             }));
-            window.set_corner_preference(match style.corners {
+            window.set_corner_preference(match frame.corners {
                 Corners::Round => CornerPreference::Round,
                 Corners::Small => CornerPreference::RoundSmall,
                 Corners::Square => CornerPreference::DoNotRound,
             });
-            window.set_system_backdrop(match style.blur {
+            window.set_system_backdrop(match frame.blur {
                 Blur::None => BackdropType::None,
                 Blur::Acrylic => BackdropType::TransientWindow,
-                Blur::Mica => BackdropType::MainWindow,
+                // The stronger of the two kinds of mica.
+                Blur::Mica => BackdropType::TabbedWindow,
             });
+            keep_blur(window, frame.blur != Blur::None);
         });
     }
     #[cfg(not(windows))]
-    let _ = (style, ui);
+    let _ = (frame.light, frame.corners, frame.blur, window);
+}
+
+/// Windows blurs only what is behind the active window, and makes the others
+/// plain. With several windows side by side that looks broken, so ours are drawn
+/// as active ones all the time.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn keep_blur(window: &slint::winit_030::winit::window::Window, keep: bool) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{DefWindowProcW, WM_NCACTIVATE};
+    const ID: usize = 1;
+
+    unsafe extern "system" fn on_message(
+        window: HWND,
+        message: u32,
+        w: WPARAM,
+        l: LPARAM,
+        _id: usize,
+        _data: usize,
+    ) -> LRESULT {
+        // SAFETY: passes on what Windows has called this with.
+        unsafe {
+            // The program itself still has to learn the truth.
+            let result = DefSubclassProc(window, message, w, l);
+            if message == WM_NCACTIVATE && w == 0 {
+                DefWindowProcW(window, WM_NCACTIVATE, 1, l);
+            }
+            result
+        }
+    }
+
+    let Ok(handle) = window.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+        return;
+    };
+    let window = handle.hwnd.get() as HWND;
+    // SAFETY: the window exists and belongs to this thread, where all of the
+    // interface runs. Setting the same function again changes nothing.
+    unsafe {
+        if keep {
+            SetWindowSubclass(window, Some(on_message), ID, 0);
+            DefWindowProcW(window, WM_NCACTIVATE, 1, 0);
+        } else {
+            RemoveWindowSubclass(window, Some(on_message), ID);
+        }
+    }
 }
 
 pub fn color(Rgba(r, g, b, a): Rgba) -> Color {
@@ -267,6 +351,22 @@ fn fill(from: &style::Fill) -> Fill {
         end: color(end),
         direction: from.degrees,
     }
+}
+
+fn faded(from: &style::Fill, opacity: f32) -> style::Fill {
+    let mut from = from.clone();
+    for color in &mut from.colors {
+        color.3 = (f32::from(color.3) * opacity) as u8;
+    }
+    from
+}
+
+/// The small windows have the color of menus, as see-through as the player.
+fn tool_background(style: &Style) -> Rgba {
+    let background = f32::from(style.background.first().3) / 255.0;
+    let mut color = style.popup;
+    color.3 = (background * style.window_opacity() * 255.0) as u8;
+    color
 }
 
 fn opaque(from: &style::Fill) -> Fill {

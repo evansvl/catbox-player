@@ -1,11 +1,15 @@
-import { AboutSlint, Button, LineEdit, ListView, Palette } from "std-widgets.slint";
+import { Button, LineEdit, ListView, Palette } from "std-widgets.slint";
 import { Icons, Theme } from "theme.slint";
-import { Bar, Card, Dialog, IconButton, Tab } from "widgets.slint";
+import { Bar, Card, Dialog, IconButton, Tab, VolumeButton } from "widgets.slint";
 import { LyricLine, NowPanel } from "now.slint";
-import { LookRow, LooksPanel } from "looks.slint";
-import { SoundSettings } from "sound.slint";
+import { Menu, MenuDivider, MenuHead, MenuLine } from "menu.slint";
+import { AboutWindow, LooksWindow, LyricsWindow, PairWindow, SoundWindow, SettingsWindow, StatsWindow } from "windows.slint";
+import { MiniWindow } from "mini.slint";
+import { Tray } from "tray.slint";
+import { TileGrid, TileRow } from "tiles.slint";
+import { Stage } from "stage.slint";
 
-export { Theme }
+export { Theme, AboutWindow, LooksWindow, LyricsWindow, PairWindow, SoundWindow, SettingsWindow, StatsWindow, MiniWindow, Tray }
 
 export struct TrackRow {
     // Set for a title above the tracks of an album; nothing else is set then.
@@ -17,147 +21,148 @@ export struct TrackRow {
     album: string,
     duration: string,
     liked: bool,
+    // Chosen, maybe along with others.
+    marked: bool,
 }
 
 export struct PlaylistRow {
     id: string,
     name: string,
     count: int,
+    shared: bool,
 }
 
-export struct FoundRow {
-    title: string,
-    details: string,
-    duration: string,
-    synced: bool,
+export struct TabRow {
+    id: string,
+    name: string,
+    count: int,
+    shared: bool,
+    is-playlist: bool,
 }
 
-export enum View { all, liked, playlist, queue }
-export enum Page { none, welcome, pair, new-playlist, rename-playlist, remove-playlist, edit-track, remove-track, lyrics, sound, about }
+// `group` is one album or artist; the last three are lists made by themselves.
+export enum View { all, liked, playlist, queue, albums, artists, group, recent, forgotten, favorite }
+export enum Page { none, welcome, new-playlist, rename-playlist, remove-playlist, share-playlist, edit-track, remove-track }
+// `sort`, `sleep` and `playlists` open from the main and the track's menu.
+enum MenuKind { none, main, sort, sleep, smart, new, tab, track, playlists, playlist }
 
 component TrackLine inherits Rectangle {
     in property <TrackRow> track;
-    in property <bool> selected;
     in property <bool> current;
+    in property <bool> can-move;
     // Albums have titles of their own, so rows need not repeat them.
     in property <bool> grouped;
-    in property <bool> in-playlist;
-    in property <bool> in-queue;
-    in property <[PlaylistRow]> playlists;
-    callback select();
+    // With Ctrl, with Shift.
+    callback select(bool, bool);
+    // The place of the pointer in the window, while the row is dragged.
+    callback drag(length);
+    callback drop();
     callback play();
-    callback play-next();
-    callback add-to-queue();
-    callback take-out-of-queue();
-    callback edit();
-    callback find-lyrics();
     callback like();
-    callback add-to(string);
-    callback take-out();
-    callback remove();
+    // Where in the window it was asked for.
+    callback menu(length, length);
 
     height: Theme.row;
     border-radius: Theme.row-rounding;
-    background: selected || current ? Theme.raised : area.has-hover ? Theme.raised.transparentize(0.5) : transparent;
+    background: track.marked ? Theme.accent.transparentize(0.8) : current ? Theme.raised : area.has-hover ? Theme.raised.transparentize(0.5) : transparent;
     animate background { duration: Theme.fade; }
     accessible-role: list-item;
     accessible-label: track.artist + " — " + track.title;
-    accessible-item-selected: selected;
+    accessible-item-selected: track.marked;
     accessible-action-default => { root.play(); }
 
-    menu := ContextMenuArea {
-        Menu {
-            MenuItem { title: "Play"; activated => { root.play(); } }
-            MenuItem { title: "Play next"; activated => { root.play-next(); } }
-            MenuItem { title: "Add to queue"; activated => { root.add-to-queue(); } }
-            if root.in-queue: MenuItem {
-                title: "Remove from queue";
-                activated => { root.take-out-of-queue(); }
-            }
-            MenuItem {
-                title: root.track.liked ? "Remove from Liked" : "Add to Liked";
-                activated => { root.like(); }
-            }
-            Menu {
-                title: "Add to playlist";
-                enabled: root.playlists.length > 0;
-                for playlist in root.playlists: MenuItem {
-                    title: playlist.name;
-                    activated => { root.add-to(playlist.id); }
+    area := TouchArea {
+        property <bool> dragging;
+        // A press on one of several leaves them chosen, as they may be dragged.
+        property <bool> undecided;
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) {
+                self.dragging = false;
+                self.undecided = root.track.marked && !event.modifiers.control && !event.modifiers.shift;
+                if (!self.undecided) { root.select(event.modifiers.control, event.modifiers.shift); }
+                if (event.button == PointerEventButton.right) {
+                    self.undecided = false;
+                    root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                 }
             }
-            if root.in-playlist: MenuItem {
-                title: "Remove from playlist";
-                activated => { root.take-out(); }
+            if (event.kind == PointerEventKind.up && event.button == PointerEventButton.left) {
+                if (self.dragging) {
+                    self.dragging = false;
+                    root.drop();
+                } else if (self.undecided) {
+                    root.select(false, false);
+                }
             }
-            MenuSeparator { }
-            MenuItem { title: "Find lyrics…"; activated => { root.find-lyrics(); } }
-            MenuItem { title: "Edit details…"; activated => { root.edit(); } }
-            MenuItem { title: "Remove from library…"; activated => { root.remove(); } }
+            if (event.kind == PointerEventKind.cancel && self.dragging) {
+                self.dragging = false;
+                root.drag(-1px);
+                root.drop();
+            }
         }
-        area := TouchArea {
-            pointer-event(event) => {
-                if (event.kind == PointerEventKind.down) { root.select(); }
+        moved => {
+            if (root.can-move && (self.dragging || abs(self.mouse-y - self.pressed-y) > 6px)) {
+                self.dragging = true;
+                root.drag(self.absolute-position.y + self.mouse-y);
             }
-            double-clicked => { root.play(); }
         }
-        HorizontalLayout {
-            padding-left: root.grouped ? 6px : 16px;
-            padding-right: 16px;
-            spacing: 8px;
-            if root.grouped: Text {
-                text: root.track.number;
-                color: root.current ? Theme.accent : Theme.faint;
-                vertical-alignment: center;
-                horizontal-alignment: right;
-                width: 28px;
+        double-clicked => { root.play(); }
+    }
+    HorizontalLayout {
+        padding-left: root.grouped ? 6px : 16px;
+        padding-right: 16px;
+        spacing: 8px;
+        if root.grouped: Text {
+            text: root.track.number;
+            color: root.current ? Theme.accent : Theme.faint;
+            vertical-alignment: center;
+            horizontal-alignment: right;
+            width: 28px;
+        }
+        if root.track.artist != "": Text {
+            text: root.track.artist;
+            color: root.current ? Theme.accent : Theme.dim;
+            vertical-alignment: center;
+            overflow: elide;
+            max-width: self.preferred-width;
+        }
+        Text {
+            text: root.track.title;
+            color: root.current ? Theme.accent : Theme.text;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        if !root.grouped: Text {
+            text: root.track.album;
+            color: Theme.faint;
+            vertical-alignment: center;
+            horizontal-alignment: right;
+            overflow: elide;
+            max-width: self.preferred-width;
+        }
+        Rectangle {
+            width: 22px;
+            // Quiet until hovered, so that the list stays calm.
+            Path {
+                width: 13px;
+                height: 13px;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                commands: Icons.heart;
+                fill: root.track.liked ? Theme.accent : Theme.dim;
+                opacity: root.track.liked ? 1 : area.has-hover || heart-area.has-hover ? 0.6 : 0;
             }
-            if root.track.artist != "": Text {
-                text: root.track.artist;
-                color: root.current ? Theme.accent : Theme.dim;
-                vertical-alignment: center;
-                overflow: elide;
-                max-width: self.preferred-width;
+            heart-area := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.like(); }
             }
-            Text {
-                text: root.track.title;
-                color: root.current ? Theme.accent : Theme.text;
-                vertical-alignment: center;
-                overflow: elide;
-                horizontal-stretch: 1;
-            }
-            if !root.grouped: Text {
-                text: root.track.album;
-                color: Theme.faint;
-                vertical-alignment: center;
-                horizontal-alignment: right;
-                overflow: elide;
-                max-width: self.preferred-width;
-            }
-            Rectangle {
-                width: 22px;
-                // Quiet until hovered, so that the list stays calm.
-                Path {
-                    width: 13px;
-                    height: 13px;
-                    viewbox-width: 24;
-                    viewbox-height: 24;
-                    commands: Icons.heart;
-                    fill: root.track.liked ? Theme.accent : Theme.dim;
-                    opacity: root.track.liked ? 1 : area.has-hover || heart-area.has-hover ? 0.6 : 0;
-                }
-                heart-area := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.like(); }
-                }
-            }
-            Text {
-                text: root.track.duration;
-                color: root.current ? Theme.accent : Theme.dim;
-                vertical-alignment: center;
-                horizontal-alignment: right;
-                width: 42px;
-            }
+        }
+        Text {
+            text: root.track.duration;
+            color: root.current ? Theme.accent : Theme.dim;
+            vertical-alignment: center;
+            horizontal-alignment: right;
+            width: 42px;
         }
     }
 }
@@ -207,14 +212,20 @@ export component AppWindow inherits Window {
     resize-border-width: 5px;
     preferred-width: 1080px;
     preferred-height: 680px;
-    min-width: 760px;
-    min-height: 420px;
-    background: Theme.background;
+    min-width: 480px;
+    min-height: 400px;
+    background: Theme.see-through ? transparent : Theme.background;
     default-font-family: Theme.font;
     default-font-size: Theme.size;
 
     in property <[TrackRow]> tracks;
     in property <[PlaylistRow]> playlists;
+    in property <[TabRow]> tabs;
+    in property <[TabRow]> hidden-tabs;
+    callback hide-tab(string, bool);
+    // All of them for an empty id.
+    callback restore-tab(string);
+    callback move-tab(string, int);
     in-out property <View> view;
     in-out property <string> playlist-id;
     in-out property <Page> page;
@@ -242,77 +253,136 @@ export component AppWindow inherits Window {
     in property <bool> lyrics-synced;
     in property <int> lyrics-line: -1;
     in property <string> lyrics-status;
-    in-out property <bool> auto-lyrics;
-    in-out property <string> lyrics-query;
-    in property <[FoundRow]> found;
-    in property <string> found-status;
-    in property <bool> can-remove-lyrics;
+    // Minutes until the music stops, or -1; 0 stands for the end of the track.
+    in property <int> sleep: -1;
 
-    in property <int> leveling;
-    in property <float> preamp;
-    in property <bool> equalizer;
-    in property <[float]> bands;
-    in property <[string]> presets;
-    in-out property <int> preset;
+    in property <int> marked-count;
+    in property <[TileRow]> tiles;
+    // The album or artist on screen.
+    in property <TileRow> group;
+    in property <image> backdrop;
+    in property <bool> stage-shown;
+    // Files are held over the window.
+    in property <bool> dropping;
+    in property <string> update;
 
     in property <image> wallpaper;
-    in property <[LookRow]> looks;
-    in-out property <string> look-text;
-    in property <string> look-problems;
-    in-out property <bool> customizing;
 
     in property <string> status;
     in property <bool> status-is-error;
     in property <bool> busy;
-    in property <string> pair-code;
-    in property <image> pair-qr;
 
     in-out property <int> selected: -1;
     property <bool> searching;
-    property <string> doomed-file;
-    property <string> doomed-title;
     property <TrackRow> edited;
     // The playlist being renamed or deleted.
     property <PlaylistRow> chosen;
+    // The tab the menu is about.
+    property <TabRow> chosen-tab;
+    // The tab being dragged, where the pointer is in the window, and the tab
+    // it would go before.
+    property <string> dragged-tab;
+    property <length> tab-pointer;
+    property <int> drop-tab;
+    pure function is-open(id: string) -> bool {
+        id == "all" ? view == View.all
+            : id == "liked" ? view == View.liked
+            : id == "queue" ? view == View.queue
+            : id == "albums" ? view == View.albums || (view == View.group && !group-is-artist)
+            : id == "artists" ? view == View.artists || (view == View.group && group-is-artist)
+            : id == "smart" ? is-smart
+            : view == View.playlist && playlist-id == id
+    }
+    function open-tab(id: string, x: length) {
+        if (id == "all") { show(View.all, ""); }
+        else if (id == "liked") { show(View.liked, ""); }
+        else if (id == "queue") { show(View.queue, ""); }
+        else if (id == "albums") { show(View.albums, ""); }
+        else if (id == "artists") { show(View.artists, ""); }
+        else if (id == "smart") { open-menu(MenuKind.smart, x, Theme.bar + 4px); }
+        else { show(View.playlist, id); }
+    }
+
+    property <MenuKind> menu;
+    property <length> menu-x;
+    property <length> menu-y;
+    property <bool> is-smart: view == View.recent || view == View.forgotten || view == View.favorite;
+    property <bool> has-tiles: view == View.albums || view == View.artists;
+    // Rows have an order of their own, which can be changed.
+    property <bool> can-move: query == "" && (view == View.queue || (view == View.playlist && sort == 0));
+    // The row that dragged ones would go before, or -1.
+    property <int> drop-row: -1;
+    // Where the pointer is, in the list.
+    property <length> drag-y;
+    // The track the menu is about, and its row.
+    property <TrackRow> menu-track;
+    property <int> menu-row;
+    // A short message that goes away by itself.
+    in-out property <string> notice;
+    function open-menu(kind: MenuKind, x: length, y: length) {
+        menu-x = x;
+        menu-y = y;
+        menu = kind;
+    }
 
     // Places of the areas below the title bar.
-    property <length> editor-width: customizing ? min(420px, root.width / 2) : 0px;
-    property <length> body-width: root.width - editor-width;
     property <length> player-height: 72px;
     // The player gives up its less important parts as room runs out. Each
     // limit is what the parts left at that point take up, with some to spare.
-    property <length> player-width: body-width - 2 * Theme.gap;
+    property <length> player-width: root.width - 2 * Theme.gap;
     property <bool> volume-fits: player-width >= 800px;
-    property <bool> words-fit: player-width >= 700px;
-    property <bool> time-fits: player-width >= 470px;
-    property <bool> cover-fits: player-width >= 370px;
-    property <bool> panel-shown: show-panel && body-width >= Theme.panel-width + 260px;
+    property <bool> words-fit: player-width >= 745px;
+    property <bool> time-fits: player-width >= 515px;
+    property <bool> cover-fits: player-width >= 415px;
+    property <bool> heart-fits: player-width >= 335px;
+    property <bool> panel-shown: show-panel && root.width >= Theme.panel-width + 260px;
     property <length> main-y: Theme.player-on-top ? player-height + Theme.gap : 0px;
     property <length> main-height: root.height - Theme.bar - player-height - 2 * Theme.gap;
     property <length> panel-space: panel-shown ? Theme.panel-width + Theme.gap : 0px;
     property <length> list-x: Theme.gap + (Theme.panel-on-left ? panel-space : 0px);
-    property <length> list-width: body-width - 2 * Theme.gap - panel-space;
+    property <length> list-width: root.width - 2 * Theme.gap - panel-space;
 
     // Text, and the modifiers Ctrl, Shift and Alt; tells if the key is taken.
     callback key(string, bool, bool, bool) -> bool;
-    callback set-leveling(int);
-    callback set-preamp(float);
-    callback set-equalizer(bool);
-    callback set-band(int, float);
-    callback choose-preset(int);
+    // A notch of the wheel is 60px.
+    function scroll-volume(by: length) {
+        set-volume(clamp(volume + by / 60px * 0.05, 0, 1));
+    }
+
+    callback open-sound();
+    callback open-about();
+    callback open-settings();
+    callback open-stats();
+    callback toggle-full-screen();
+    callback install-update();
+    callback set-sleep(int);
+    callback open-mini();
+    callback quit();
     callback customize();
-    callback look-edited(string);
-    callback choose-look(int);
-    callback import-look();
-    callback save-look();
+    // These are about all chosen tracks.
+    callback copy-links();
+    callback play-next();
+    callback add-to-queue();
+    callback like-chosen();
+    callback add-to-playlist(string);
+    callback take-out();
+    callback remove-chosen();
+    // Row, and whether Ctrl and Shift are held.
+    callback select(int, bool, bool);
+    callback select-all();
+    // Puts them before a row.
+    callback move-chosen(int);
+    callback open-tile(int);
+    // In order or shuffled.
+    callback play-all(bool);
+    // Makes or updates its page on catbox and copies the address.
+    callback share-playlist(string);
+    callback stop-sharing(string);
     // 0 minimize, 1 maximize or restore, 2 close.
     callback window-button(int);
     callback show(View, string);
     callback search(string);
     callback play(int);
-    callback play-next(string);
-    callback add-to-queue(string);
-    callback take-out-of-queue(int);
     callback sort-by(int);
     callback edit-track(string, string, string, string);
     callback rename-playlist(string, string);
@@ -324,11 +394,8 @@ export component AppWindow inherits Window {
     callback toggle-shuffle();
     callback cycle-repeat();
     callback like(string);
-    callback add-to-playlist(string, string);
-    callback take-out-of-playlist(int);
     callback create-playlist(string);
     callback remove-playlist(string);
-    callback remove-track(string);
     callback add-files();
     callback add-folder();
     callback sync();
@@ -336,24 +403,38 @@ export component AppWindow inherits Window {
     callback join-library(string);
     callback show-pairing();
     callback toggle-panel();
-    callback toggle-auto-lyrics();
     // Opens the search for a track's lyrics.
     callback find-lyrics(string);
-    callback search-lyrics(string);
-    callback choose-lyrics(int);
-    callback remove-lyrics();
     callback seek-to-line(int);
 
     pure function time(seconds: int) -> string {
         return floor(seconds / 60) + ":" + (mod(seconds, 60) < 10 ? "0" : "") + mod(seconds, 60);
     }
-    function move-selection(by: int) {
-        if (tracks.length > 0) {
+    // Follows a dragged row. `at` is in the window, negative to give up.
+    function drag-to(at: length) {
+        if (at < 0) {
+            drop-row = -1;
+        } else {
+            drag-y = at - list.absolute-position.y;
+            drop-row = clamp(round((drag-y - list.content-y) / Theme.row), view == View.queue ? 1 : 0, tracks.length);
+        }
+    }
+    function drop-chosen() {
+        if (drop-row >= 0) { root.move-chosen(drop-row); }
+        drop-row = -1;
+    }
+    function leave-group() {
+        root.show(root.group-is-artist ? View.artists : View.albums, "");
+    }
+    in property <bool> group-is-artist;
+    function move-selection(by: int, extend: bool) {
+        if (tracks.length > 0 && !has-tiles) {
             selected = clamp(selected + by, 0, tracks.length - 1);
             // Album titles cannot be selected; there is never one at the end.
             if (tracks[selected].heading != "") {
                 selected = by < 0 && selected > 0 ? selected - 1 : selected + 1;
             }
+            root.select(selected, false, extend);
             // Bring it into view.
             if (selected * Theme.row < -list.content-y) {
                 list.content-y = -selected * Theme.row;
@@ -365,9 +446,11 @@ export component AppWindow inherits Window {
     public function toggle-search() {
         if (searching) { close-search(); } else { searching = true; }
     }
-    public function toggle-customizing() {
-        customizing = !customizing;
-        if (!customizing) { keys.focus(); }
+    // Only text fields can reach the clipboard.
+    public function copy(text: string) {
+        clipboard.text = text;
+        clipboard.select-all();
+        clipboard.copy();
     }
     // Moves to the next color smoothly, as covers may bring their own.
     in property <color> accent;
@@ -396,14 +479,17 @@ export component AppWindow inherits Window {
     changed page => {
         if (page == Page.none) { keys.focus(); }
     }
+    if Theme.see-through: Rectangle { background: Theme.background; }
     keys := FocusScope {
         capture-key-pressed(event) => {
+            if (root.menu != MenuKind.none) {
+                if (event.text == Key.Escape) { root.menu = MenuKind.none; }
+                return accept;
+            }
             if (root.page == Page.none && event.text == Key.Escape) {
-                if (root.customizing && !root.searching) {
-                    root.toggle-customizing();
-                } else {
-                    root.close-search();
-                }
+                if (root.stage-shown) { root.toggle-full-screen(); return accept; }
+                if (root.view == View.group && !root.searching) { root.leave-group(); return accept; }
+                root.close-search();
                 return accept;
             }
             return reject;
@@ -411,10 +497,15 @@ export component AppWindow inherits Window {
         key-pressed(event) => {
             if (root.page != Page.none) { return reject; }
             if (root.key(event.text, event.modifiers.control, event.modifiers.shift, event.modifiers.alt)) { return accept; }
-            if (event.text == Key.DownArrow) { root.move-selection(1); return accept; }
-            if (event.text == Key.UpArrow) { root.move-selection(-1); return accept; }
-            if (event.text == Key.PageDown) { root.move-selection(15); return accept; }
-            if (event.text == Key.PageUp) { root.move-selection(-15); return accept; }
+            if (event.text == Key.DownArrow) { root.move-selection(1, event.modifiers.shift); return accept; }
+            if (event.text == Key.UpArrow) { root.move-selection(-1, event.modifiers.shift); return accept; }
+            if (event.text == Key.PageDown) { root.move-selection(15, event.modifiers.shift); return accept; }
+            if (event.text == Key.PageUp) { root.move-selection(-15, event.modifiers.shift); return accept; }
+            if (event.text == "a" && event.modifiers.control) { root.select-all(); return accept; }
+            if (event.text == Key.Delete && root.marked-count > 0) {
+                if (root.view == View.queue || root.view == View.playlist) { root.take-out(); } else { root.page = Page.remove-track; }
+                return accept;
+            }
             if (event.text == Key.Return && root.selected >= 0) { root.play(root.selected); return accept; }
             return reject;
         }
@@ -437,85 +528,78 @@ export component AppWindow inherits Window {
             HorizontalLayout {
                 padding-left: 6px;
                 spacing: 2px;
-                main-menu := ContextMenuArea {
-                    width: 34px;
-                    Menu {
-                        MenuItem { title: "Add files…"; activated => { root.add-files(); } }
-                        MenuItem { title: "Add folder…"; activated => { root.add-folder(); } }
-                        MenuItem { title: "Sync now"; enabled: !root.busy; activated => { root.sync(); } }
-                        MenuSeparator { }
-                        Menu {
-                            title: "Sort by";
-                            MenuItem { title: "Artist and album"; checkable: true; checked: root.sort == 0; activated => { root.sort-by(0); } }
-                            MenuItem { title: "Title"; checkable: true; checked: root.sort == 1; activated => { root.sort-by(1); } }
-                            MenuItem { title: "Artist"; checkable: true; checked: root.sort == 2; activated => { root.sort-by(2); } }
-                            MenuItem { title: "Album"; checkable: true; checked: root.sort == 3; activated => { root.sort-by(3); } }
-                            MenuItem { title: "Duration"; checkable: true; checked: root.sort == 4; activated => { root.sort-by(4); } }
-                        }
-                        MenuItem {
-                            title: "Find missing lyrics automatically";
-                            checkable: true;
-                            checked: root.auto-lyrics;
-                            activated => { root.toggle-auto-lyrics(); }
-                        }
-                        MenuSeparator { }
-                        MenuItem { title: "Sound…"; activated => { root.page = Page.sound; } }
-                        MenuItem { title: "Customize…"; activated => { root.customize(); } }
-                        MenuItem { title: "Connect a device…"; activated => { root.show-pairing(); } }
-                        MenuItem { title: "About"; activated => { root.page = Page.about; } }
-                    }
+                VerticalLayout {
+                    alignment: center;
                     IconButton {
-                        y: (parent.height - self.height) / 2;
                         label: "Menu";
                         icon: Icons.menu;
-                        clicked => { main-menu.show({ x: 0px, y: Theme.bar }); }
+                        clicked => { root.open-menu(MenuKind.main, 6px, Theme.bar + 4px); }
                     }
                 }
-                Flickable {
-                    min-width: 120px;
+                tab-bar := Flickable {
+                    min-width: 60px;
                     preferred-width: tabs.preferred-width;
                     max-width: tabs.preferred-width;
                     content-width: tabs.preferred-width;
+                    // Dragging moves the tabs; the wheel scrolls.
+                    interactive: false;
+                    function scroll(by: length) {
+                        self.content-x = clamp(self.content-x + by, min(0px, self.width - self.content-width), 0px);
+                    }
+                    property <length> pointer: root.tab-pointer - self.absolute-position.x;
+                    Timer {
+                        interval: 16ms;
+                        running: root.dragged-tab != "";
+                        triggered => {
+                            if (tab-bar.pointer < 24px) { tab-bar.scroll(6px); }
+                            if (tab-bar.pointer > tab-bar.width - 24px) { tab-bar.scroll(-6px); }
+                        }
+                    }
                     tabs := HorizontalLayout {
-                        Tab {
-                            text: "All music";
-                            count: root.library-size;
-                            selected: root.view == View.all;
-                            clicked => { root.show(View.all, ""); }
-                        }
-                        Tab {
-                            text: "Liked";
-                            count: root.liked-count;
-                            selected: root.view == View.liked;
-                            clicked => { root.show(View.liked, ""); }
-                        }
-                        Tab {
-                            text: "Queue";
-                            selected: root.view == View.queue;
-                            clicked => { root.show(View.queue, ""); }
-                        }
-                        for playlist in root.playlists: Tab {
-                            text: playlist.name;
-                            count: playlist.count;
-                            is-playlist: true;
-                            selected: root.view == View.playlist && root.playlist-id == playlist.id;
-                            clicked => { root.show(View.playlist, playlist.id); }
-                            rename => { root.chosen = playlist; root.page = Page.rename-playlist; }
-                            remove => { root.chosen = playlist; root.page = Page.remove-playlist; }
+                        for row[index] in root.tabs: tab := Tab {
+                            text: row.id != "smart" ? row.name
+                                : root.view == View.recent ? "Recently added"
+                                : root.view == View.forgotten ? "Not played lately"
+                                : root.view == View.favorite ? "Most played" : row.name;
+                            count: row.id == "all" ? root.library-size : row.id == "liked" ? root.liked-count : row.is-playlist ? row.count : -1;
+                            selected: root.is-open(row.id);
+                            lifted: root.dragged-tab == row.id;
+                            clicked => { root.open-tab(row.id, tab.absolute-position.x); }
+                            menu(x, y) => {
+                                root.chosen-tab = row;
+                                root.chosen = { id: row.id, name: row.name, count: row.count, shared: row.shared };
+                                root.open-menu(row.is-playlist ? MenuKind.playlist : MenuKind.tab, x, y);
+                            }
+                            dragged(x) => {
+                                if (root.dragged-tab == "") { root.drop-tab = index; }
+                                root.tab-pointer = x;
+                                root.dragged-tab = row.id;
+                            }
+                            dropped => {
+                                root.dragged-tab = "";
+                                root.move-tab(row.id, root.drop-tab);
+                            }
+                            scrolled(by) => { tab-bar.scroll(by); }
+                            // How far the pointer is into this tab.
+                            property <length> inside: tab-bar.pointer - tab-bar.content-x - tab.x;
+                            drop-before: root.dragged-tab != "" && inside < tab.width / 2 && (inside >= 0px || index == 0);
+                            drop-after: root.dragged-tab != "" && inside >= tab.width / 2 && (inside < tab.width || index == root.tabs.length - 1);
+                            changed drop-before => { if (self.drop-before) { root.drop-tab = index; } }
+                            changed drop-after => { if (self.drop-after) { root.drop-tab = index + 1; } }
                         }
                     }
                 }
                 VerticalLayout {
                     alignment: center;
-                    IconButton {
-                        label: "New playlist";
+                    plus := IconButton {
+                        label: "New playlist and hidden tabs";
                         icon: "M11 5 H13 V11 H19 V13 H13 V19 H11 V13 H5 V11 H11 Z";
                         icon-size: 14px;
-                        clicked => { root.page = Page.new-playlist; }
+                        clicked => { root.open-menu(MenuKind.new, plus.absolute-position.x, Theme.bar + 4px); }
                     }
                 }
                 WindowMoveArea {
-                    min-width: 60px;
+                    min-width: 24px;
                     horizontal-stretch: 1;
                     TouchArea { double-clicked => { root.window-button(1); } }
                 }
@@ -592,44 +676,94 @@ export component AppWindow inherits Window {
                         accepted => { keys.focus(); }
                     }
                 }
+                if root.view == View.group: HorizontalLayout {
+                    height: 92px;
+                    padding: 12px;
+                    spacing: 14px;
+                    VerticalLayout {
+                        alignment: center;
+                        IconButton { label: "Back"; icon: Icons.back; icon-size: 16px; clicked => { root.leave-group(); } }
+                    }
+                    Rectangle {
+                        width: 68px;
+                        border-radius: root.group-is-artist ? 34px : 6px;
+                        background: Theme.raised;
+                        clip: true;
+                        Image { width: 100%; height: 100%; source: root.group.cover; image-fit: ImageFit.cover; }
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 4px;
+                        Text { text: root.group.title; color: Theme.text; font-size: 18px; font-weight: 700; overflow: elide; }
+                        Text { text: root.group.details; color: Theme.dim; overflow: elide; }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        IconButton { label: "Play all"; icon: Icons.play; clicked => { root.play-all(false); } }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        IconButton { label: "Shuffle all"; icon: Icons.shuffle; clicked => { root.play-all(true); } }
+                    }
+                }
                 Rectangle {
                     vertical-stretch: 1;
+                    clip: true;
+                    if root.has-tiles: TileGrid {
+                        width: 100%;
+                        height: 100%;
+                        tiles: root.tiles;
+                        round: root.view == View.artists;
+                        open(i) => { root.open-tile(i); }
+                    }
+                    // Scrolls when a row is dragged to an edge.
+                    Timer {
+                        interval: 30ms;
+                        running: root.drop-row >= 0 && (root.drag-y < 24px || root.drag-y > list.visible-height - 24px);
+                        triggered => {
+                            list.content-y = clamp(list.content-y + (root.drag-y < 24px ? 12px : -12px), min(0px, list.visible-height - list.content-height), 0px);
+                            root.drag-to(root.drag-y + list.absolute-position.y);
+                        }
+                    }
                     list := ListView {
+                        visible: !root.has-tiles;
+
                         for track[i] in root.tracks: Rectangle {
                             height: Theme.row;
                             if track.heading != "": Heading { text: track.heading; }
                             if track.heading == "": TrackLine {
                                 track: track;
-                                selected: i == root.selected;
+                                can-move: root.can-move;
                                 current: track.file == root.now.file;
                                 grouped: root.grouped;
-                                in-playlist: root.view == View.playlist;
-                                in-queue: root.view == View.queue && i > 0;
-                                playlists: root.playlists;
-                                select => { root.selected = i; keys.focus(); }
+                                select(ctrl, shift) => { root.select(i, ctrl, shift); keys.focus(); }
+                                drag(at) => { root.drag-to(at); }
+                                drop => { root.drop-chosen(); }
                                 play => { root.play(i); }
-                                play-next => { root.play-next(track.file); }
-                                add-to-queue => { root.add-to-queue(track.file); }
-                                take-out-of-queue => { root.take-out-of-queue(i); }
-                                find-lyrics => { root.find-lyrics(track.file); }
-                                edit => { root.edited = track; root.page = Page.edit-track; }
                                 like => { root.like(track.file); }
-                                add-to(id) => { root.add-to-playlist(id, track.file); }
-                                take-out => { root.take-out-of-playlist(i); }
-                                remove => {
-                                    root.doomed-file = track.file;
-                                    root.doomed-title = track.title;
-                                    root.page = Page.remove-track;
+                                menu(x, y) => {
+                                    root.menu-track = track;
+                                    root.menu-row = i;
+                                    root.open-menu(MenuKind.track, x, y);
                                 }
                             }
                         }
                     }
-                    if root.tracks.length == 0: VerticalLayout {
+                    if root.drop-row >= 0: Rectangle {
+                        y: root.drop-row * Theme.row + list.content-y - 1px;
+                        height: 2px;
+                        background: Theme.accent;
+                    }
+                    if (root.has-tiles ? root.tiles.length : root.tracks.length) == 0: VerticalLayout {
                         alignment: center;
                         spacing: 14px;
                         Text {
                             text: root.query != "" ? "Nothing found"
                                 : root.view == View.all ? "Nothing here yet. Add some files or a music folder."
+                                : root.has-tiles || root.view == View.recent || root.view == View.group ? "Nothing here yet."
+                                : root.view == View.forgotten ? "Tracks you have not heard for a month appear here."
+                                : root.view == View.favorite ? "Tracks you play the most appear here."
                                 : root.view == View.liked ? "Tracks you mark with a heart appear here."
                                 : root.view == View.queue ? "What plays next appears here."
                                 : "Right-click a track to add it to this playlist.";
@@ -667,7 +801,7 @@ export component AppWindow inherits Window {
             }
 
             if root.panel-shown: NowPanel {
-                x: Theme.panel-on-left ? Theme.gap : root.body-width - Theme.gap - self.width;
+                x: Theme.panel-on-left ? Theme.gap : root.width - Theme.gap - self.width;
                 y: root.main-y;
                 width: Theme.panel-width;
                 height: root.main-height;
@@ -679,21 +813,6 @@ export component AppWindow inherits Window {
                 status: root.lyrics-status;
                 find => { root.find-lyrics(root.now.file); }
                 seek(i) => { root.seek-to-line(i); }
-            }
-
-            if root.customizing: LooksPanel {
-                x: root.body-width;
-                y: 0;
-                width: root.editor-width;
-                height: parent.height;
-                looks: root.looks;
-                text <=> root.look-text;
-                problems: root.look-problems;
-                edited(text) => { root.look-edited(text); }
-                choose(i) => { root.choose-look(i); }
-                import => { root.import-look(); }
-                save => { root.save-look(); }
-                close => { root.toggle-customizing(); }
             }
 
             // Player
@@ -740,7 +859,7 @@ export component AppWindow inherits Window {
                             overflow: elide;
                         }
                     }
-                    VerticalLayout {
+                    if root.heart-fits: VerticalLayout {
                         width: 34px;
                         alignment: center;
                         if root.now.file != "": IconButton {
@@ -831,6 +950,15 @@ export component AppWindow inherits Window {
                             live: true;
                             value: root.volume;
                             changed(value) => { root.set-volume(value); }
+                            scrolled(event) => { root.scroll-volume(event.delta-y); EventResult.accept }
+                        }
+                    }
+                    if !root.volume-fits: VerticalLayout {
+                        alignment: center;
+                        VolumeButton {
+                            value: root.volume;
+                            changed(value) => { root.set-volume(value); }
+                            scrolled(event) => { root.scroll-volume(event.delta-y); EventResult.accept }
                         }
                     }
                 }
@@ -872,33 +1000,6 @@ export component AppWindow inherits Window {
                                 }
                             }
                         }
-                    }
-                }
-
-                if root.page == Page.pair: Dialog {
-                    title: "Connect a device";
-                    close => { root.page = Page.none; }
-                    Text {
-                        text: "Scan the code or paste it into the app on the other device. Treat it like a password: anyone who has it can delete your files.";
-                        color: Theme.dim;
-                        wrap: word-wrap;
-                    }
-                    Image {
-                        source: root.pair-qr;
-                        height: 240px;
-                        image-fit: contain;
-                        image-rendering: pixelated;
-                    }
-                    code := TextInput {
-                        text: root.pair-code;
-                        read-only: true;
-                        single-line: true;
-                        width: 0px;
-                        height: 0px;
-                    }
-                    Button {
-                        text: "Copy code";
-                        clicked => { code.select-all(); code.copy(); }
                     }
                 }
 
@@ -950,7 +1051,7 @@ export component AppWindow inherits Window {
                     title: "Delete playlist?";
                     close => { root.page = Page.none; }
                     Text {
-                        text: "“" + root.chosen.name + "” will disappear from all your devices. Its tracks stay in the library.";
+                        text: "“" + root.chosen.name + "” will disappear from all your devices. Its tracks stay in the library." + (root.chosen.shared ? " Its page on catbox.moe will be deleted." : "");
                         color: Theme.dim;
                         wrap: word-wrap;
                     }
@@ -962,6 +1063,32 @@ export component AppWindow inherits Window {
                             text: "Delete";
                             primary: true;
                             clicked => { root.remove-playlist(root.chosen.id); root.page = Page.none; }
+                        }
+                    }
+                }
+
+                if root.page == Page.share-playlist: Dialog {
+                    title: root.chosen.shared ? "Shared playlist" : "Share playlist?";
+                    close => { root.page = Page.none; }
+                    Text {
+                        text: root.chosen.shared
+                            ? "“" + root.chosen.name + "” has a page on catbox.moe. Update it after changes; the link stays the same."
+                            : "“" + root.chosen.name + "” gets a public page on catbox.moe with its name and tracks. Anyone who has the link can listen, without the player.";
+                        color: Theme.dim;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        alignment: end;
+                        spacing: 8px;
+                        if root.chosen.shared: Button {
+                            text: "Stop sharing";
+                            clicked => { root.stop-sharing(root.chosen.id); root.page = Page.none; }
+                        }
+                        Button { text: "Cancel"; clicked => { root.page = Page.none; } }
+                        Button {
+                            text: root.chosen.shared ? "Update and copy link" : "Share and copy link";
+                            primary: true;
+                            clicked => { root.share-playlist(root.chosen.id); root.page = Page.none; }
                         }
                     }
                 }
@@ -1012,7 +1139,7 @@ export component AppWindow inherits Window {
                     title: "Remove from library?";
                     close => { root.page = Page.none; }
                     Text {
-                        text: "“" + root.doomed-title + "” will disappear from all your devices. The file itself stays on catbox.";
+                        text: (root.marked-count > 1 ? root.marked-count + " tracks" : "“" + root.tracks[root.selected].title + "”") + " will disappear from all your devices. The files themselves stay on catbox.";
                         color: Theme.dim;
                         wrap: word-wrap;
                     }
@@ -1023,109 +1150,255 @@ export component AppWindow inherits Window {
                         Button {
                             text: "Remove";
                             primary: true;
-                            clicked => { root.remove-track(root.doomed-file); root.page = Page.none; }
+                            clicked => { root.remove-chosen(); root.page = Page.none; }
                         }
                     }
                 }
 
-                if root.page == Page.about: Dialog {
-                    title: "Catbox Player";
-                    close => { root.page = Page.none; }
-                    Text {
-                        text: "A player for music stored on catbox.moe. Not affiliated with catbox.moe. Free software under the GNU GPL, version 3, without any warranty.";
-                        color: Theme.dim;
-                        wrap: word-wrap;
-                    }
-                    AboutSlint { }
-                }
+        }
 
-            if root.page == Page.sound: Dialog {
-                title: "Sound";
-                close => { root.page = Page.none; }
-                SoundSettings {
-                    leveling: root.leveling;
-                    preamp: root.preamp;
-                    equalizer: root.equalizer;
-                    bands: root.bands;
-                    presets: root.presets;
-                    preset <=> root.preset;
-                    set-leveling(mode) => { root.set-leveling(mode); }
-                    set-preamp(value) => { root.set-preamp(value); }
-                    set-equalizer(on) => { root.set-equalizer(on); }
-                    set-band(i, value) => { root.set-band(i, value); }
-                    choose-preset(i) => { root.choose-preset(i); }
+        clipboard := TextInput {
+            width: 0px;
+            height: 0px;
+            read-only: true;
+            single-line: true;
+        }
+
+        if root.notice != "": Rectangle {
+            y: root.height - root.player-height - 2 * Theme.gap - self.height - 18px;
+            width: said.preferred-width + 32px;
+            height: 34px;
+            border-radius: 17px;
+            background: Theme.popup;
+            border-width: 1px;
+            border-color: Theme.line;
+            drop-shadow-blur: 16px;
+            drop-shadow-offset-y: 4px;
+            drop-shadow-color: #00000060;
+            said := Text { text: root.notice; color: Theme.text; font-weight: 600; }
+            Timer {
+                interval: 2s;
+                running: true;
+                triggered => { root.notice = ""; }
+            }
+        }
+
+        if root.stage-shown: Stage {
+            width: root.width;
+            height: root.height;
+            file: root.now.file;
+            song: root.now.title;
+            artist: root.now.artist;
+            album: root.now.album;
+            cover: root.cover;
+            backdrop: root.backdrop;
+            lyrics: root.lyrics;
+            synced: root.lyrics-synced;
+            line: root.lyrics-line;
+            playing: root.playing;
+            progress: root.progress;
+            time: root.time(round(root.progress * root.now-seconds)) + " / " + root.now.duration;
+            toggle => { root.toggle(); }
+            next => { root.next(); }
+            previous => { root.previous(); }
+            seek(value) => { root.seek(value); }
+            seek-line(i) => { root.seek-to-line(i); }
+            leave => { root.toggle-full-screen(); }
+        }
+        if root.dropping: Rectangle {
+            width: root.width;
+            height: root.height;
+            background: #000000a0;
+            Rectangle {
+                width: hint.preferred-width + 60px;
+                height: 80px;
+                border-radius: 14px;
+                border-width: 2px;
+                border-color: Theme.accent;
+                background: Theme.popup;
+                hint := Text { text: "Drop to add to your library"; color: Theme.text; font-size: 16px; font-weight: 600; }
+            }
+        }
+
+        // Menus
+        if root.menu == MenuKind.main: Menu {
+            at-x: root.menu-x;
+            at-y: root.menu-y;
+            dismiss => { root.menu = MenuKind.none; }
+            MenuLine { icon: Icons.plus; title: "Add files…"; clicked => { root.menu = MenuKind.none; root.add-files(); } }
+            MenuLine { icon: Icons.folder; title: "Add folder…"; clicked => { root.menu = MenuKind.none; root.add-folder(); } }
+            MenuLine { icon: Icons.sync; title: "Sync now"; enabled: !root.busy; clicked => { root.menu = MenuKind.none; root.sync(); } }
+            MenuDivider { }
+            MenuLine { icon: Icons.sort; title: "Sort by"; opens: true; clicked => { root.menu = MenuKind.sort; } }
+            MenuLine {
+                icon: Icons.clock;
+                title: root.sleep < 0 ? "Sleep timer" : root.sleep == 0 ? "Sleep timer: end of track" : "Sleep timer: " + root.sleep + " min";
+                opens: true;
+                clicked => { root.menu = MenuKind.sleep; }
+            }
+            MenuDivider { }
+            MenuLine { icon: Icons.screen; title: "Full screen"; clicked => { root.menu = MenuKind.none; root.toggle-full-screen(); } }
+            MenuLine { icon: Icons.shrink; title: "Mini player"; clicked => { root.menu = MenuKind.none; root.open-mini(); } }
+            MenuLine { icon: Icons.chart; title: "Statistics"; clicked => { root.menu = MenuKind.none; root.open-stats(); } }
+            MenuLine { icon: Icons.volume; title: "Sound"; clicked => { root.menu = MenuKind.none; root.open-sound(); } }
+            MenuLine { icon: Icons.drop; title: "Customize"; clicked => { root.menu = MenuKind.none; root.customize(); } }
+            MenuLine { icon: Icons.gear; title: "Settings"; clicked => { root.menu = MenuKind.none; root.open-settings(); } }
+            MenuLine { icon: Icons.phone; title: "Connect a device"; clicked => { root.menu = MenuKind.none; root.show-pairing(); } }
+            MenuLine { icon: Icons.info; title: "About"; clicked => { root.menu = MenuKind.none; root.open-about(); } }
+            if root.update != "": MenuLine { icon: Icons.sync; title: "Update to " + root.update; clicked => { root.menu = MenuKind.none; root.install-update(); } }
+            MenuDivider { }
+            MenuLine { icon: Icons.power; title: "Quit"; clicked => { root.menu = MenuKind.none; root.quit(); } }
+        }
+        if root.menu == MenuKind.sort: Menu {
+            at-x: root.menu-x;
+            at-y: root.menu-y;
+            dismiss => { root.menu = MenuKind.none; }
+            MenuLine { icon: Icons.back; title: "Sort by"; clicked => { root.menu = MenuKind.main; } }
+            MenuDivider { }
+            for name[i] in ["Artist and album", "Title", "Artist", "Album", "Duration"]: MenuLine {
+                // Choosing a column again turns the order around.
+                title: name + (i > 0 && root.sort == i ? (root.sort-descending ? "  ↓" : "  ↑") : "");
+                checked: root.sort == i;
+                clicked => { root.sort-by(i); }
+            }
+        }
+        if root.menu == MenuKind.sleep: Menu {
+            at-x: root.menu-x;
+            at-y: root.menu-y;
+            dismiss => { root.menu = MenuKind.none; }
+            MenuLine { icon: Icons.back; title: "Sleep timer"; clicked => { root.menu = MenuKind.main; } }
+            MenuDivider { }
+            MenuLine { title: "Off"; checked: root.sleep < 0; clicked => { root.menu = MenuKind.none; root.set-sleep(-1); } }
+            for minutes in [15, 30, 45, 60, 90]: MenuLine {
+                title: "In " + minutes + " minutes";
+                clicked => { root.menu = MenuKind.none; root.set-sleep(minutes); }
+            }
+            MenuLine { title: "At the end of the track"; checked: root.sleep == 0; clicked => { root.menu = MenuKind.none; root.set-sleep(0); } }
+        }
+        if root.menu == MenuKind.smart: Menu {
+            at-x: root.menu-x;
+            at-y: root.menu-y;
+            dismiss => { root.menu = MenuKind.none; }
+            MenuLine { icon: Icons.plus; title: "Recently added"; checked: root.view == View.recent; clicked => { root.menu = MenuKind.none; root.show(View.recent, ""); } }
+            MenuLine { icon: Icons.clock; title: "Not played lately"; checked: root.view == View.forgotten; clicked => { root.menu = MenuKind.none; root.show(View.forgotten, ""); } }
+            MenuLine { icon: Icons.star; title: "Most played"; checked: root.view == View.favorite; clicked => { root.menu = MenuKind.none; root.show(View.favorite, ""); } }
+        }
+        if root.menu == MenuKind.new: Menu {
+            at-x: root.menu-x;
+            at-y: root.menu-y;
+            dismiss => { root.menu = MenuKind.none; }
+            MenuLine { icon: Icons.plus; title: "New playlist…"; clicked => { root.menu = MenuKind.none; root.page = Page.new-playlist; } }
+            MenuDivider { }
+            if root.hidden-tabs.length == 0: MenuHead {
+                title: "No hidden tabs";
+                details: "Right-click a tab to hide it. Drag to move.";
+            }
+            if root.hidden-tabs.length > 0: MenuHead { title: "Hidden tabs"; }
+            for row in root.hidden-tabs: MenuLine {
+                icon: Icons.eye;
+                title: row.name;
+                clicked => { root.menu = MenuKind.none; root.restore-tab(row.id); }
+            }
+            if root.hidden-tabs.length > 1: MenuDivider { }
+            if root.hidden-tabs.length > 1: MenuLine { icon: Icons.eye; title: "Show all"; clicked => { root.menu = MenuKind.none; root.restore-tab(""); } }
+        }
+        if root.menu == MenuKind.tab: Menu {
+            at-x: root.menu-x;
+            at-y: root.menu-y;
+            dismiss => { root.menu = MenuKind.none; }
+            MenuHead { title: root.chosen-tab.name; }
+            MenuDivider { }
+            MenuLine {
+                icon: Icons.eye-off;
+                title: "Hide tab";
+                enabled: root.tabs.length > 1;
+                clicked => { root.menu = MenuKind.none; root.hide-tab(root.chosen-tab.id, root.is-open(root.chosen-tab.id)); }
+            }
+        }
+        if root.menu == MenuKind.track: Menu {
+            at-x: root.menu-x;
+            at-y: root.menu-y;
+            dismiss => { root.menu = MenuKind.none; }
+            MenuHead {
+                title: root.marked-count > 1 ? root.marked-count + " tracks" : root.menu-track.title;
+                details: root.marked-count > 1 ? "" : root.menu-track.artist;
+            }
+            MenuDivider { }
+            MenuLine { icon: Icons.play; title: "Play"; clicked => { root.menu = MenuKind.none; root.play(root.menu-row); } }
+            MenuLine { icon: Icons.play-next; title: "Play next"; clicked => { root.menu = MenuKind.none; root.play-next(); } }
+            MenuLine { icon: Icons.enqueue; title: "Add to queue"; clicked => { root.menu = MenuKind.none; root.add-to-queue(); } }
+            if root.view == View.queue && (root.menu-row > 0 || root.marked-count > 1): MenuLine {
+                icon: Icons.minus;
+                title: "Remove from queue";
+                clicked => { root.menu = MenuKind.none; root.take-out(); }
+            }
+            MenuDivider { }
+            MenuLine {
+                icon: Icons.heart;
+                title: root.menu-track.liked ? "Remove from Liked" : "Add to Liked";
+                clicked => { root.menu = MenuKind.none; root.like-chosen(); }
+            }
+            MenuLine {
+                icon: Icons.plus;
+                title: "Add to playlist";
+                opens: true;
+                enabled: root.playlists.length > 0;
+                clicked => { root.menu = MenuKind.playlists; }
+            }
+            if root.view == View.playlist: MenuLine {
+                icon: Icons.minus;
+                title: "Remove from playlist";
+                clicked => { root.menu = MenuKind.none; root.take-out(); }
+            }
+            MenuLine { icon: Icons.link; title: root.marked-count > 1 ? "Copy links" : "Copy link"; clicked => { root.menu = MenuKind.none; root.copy-links(); } }
+            MenuDivider { }
+            if root.marked-count <= 1: MenuLine { icon: Icons.lyrics; title: "Find lyrics"; clicked => { root.menu = MenuKind.none; root.find-lyrics(root.menu-track.file); } }
+            if root.marked-count <= 1: MenuLine {
+                icon: Icons.edit;
+                title: "Edit details…";
+                clicked => { root.menu = MenuKind.none; root.edited = root.menu-track; root.page = Page.edit-track; }
+            }
+            MenuLine {
+                icon: Icons.trash;
+                title: "Remove from library…";
+                danger: true;
+                clicked => {
+                    root.menu = MenuKind.none;
+                    root.page = Page.remove-track;
                 }
             }
-
-            if root.page == Page.lyrics: Dialog {
-                title: "Find lyrics";
-                has-field: true;
-                close => { root.page = Page.none; }
-                HorizontalLayout {
-                    spacing: 8px;
-                    LineEdit {
-                        text <=> root.lyrics-query;
-                        placeholder-text: "Title and artist";
-                        horizontal-stretch: 1;
-                        init => { self.focus(); }
-                        accepted(text) => { root.search-lyrics(text); }
-                    }
-                    Button { text: "Search"; primary: true; clicked => { root.search-lyrics(root.lyrics-query); } }
-                }
-                if root.found-status != "": Text {
-                    text: root.found-status;
-                    color: Theme.dim;
-                    wrap: word-wrap;
-                }
-                if root.found.length > 0: ListView {
-                    height: 260px;
-                    for result[i] in root.found: Rectangle {
-                        height: 44px;
-                        border-radius: 6px;
-                        background: found-area.has-hover ? Theme.raised : transparent;
-                        accessible-role: list-item;
-                        accessible-label: result.title + ", " + result.details;
-                        accessible-action-default => { root.choose-lyrics(i); }
-                        found-area := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.choose-lyrics(i); }
-                        }
-                        HorizontalLayout {
-                            padding-left: 10px;
-                            padding-right: 14px;
-                            spacing: 12px;
-                            VerticalLayout {
-                                horizontal-stretch: 1;
-                                alignment: center;
-                                Text { text: result.title; color: Theme.text; overflow: elide; }
-                                Text { text: result.details; color: Theme.dim; font-size: 11px; overflow: elide; }
-                            }
-                            Text {
-                                text: result.synced ? "synced" : "text only";
-                                color: result.synced ? Theme.accent : Theme.faint;
-                                font-size: 11px;
-                                vertical-alignment: center;
-                            }
-                            Text { text: result.duration; color: Theme.dim; vertical-alignment: center; }
-                        }
-                    }
-                }
-                HorizontalLayout {
-                    spacing: 8px;
-                    Text {
-                        text: "Search by lrclib.net. It receives only the words typed here.";
-                        color: Theme.faint;
-                        font-size: 11px;
-                        wrap: word-wrap;
-                        vertical-alignment: center;
-                        horizontal-stretch: 1;
-                    }
-                    if root.can-remove-lyrics: Button {
-                        // Undoes choosing lyrics for the track.
-                        text: "Remove added lyrics";
-                        clicked => { root.remove-lyrics(); }
-                    }
-                }
+        }
+        if root.menu == MenuKind.playlists: Menu {
+            at-x: root.menu-x;
+            at-y: root.menu-y;
+            dismiss => { root.menu = MenuKind.none; }
+            MenuLine { icon: Icons.back; title: "Add to playlist"; clicked => { root.menu = MenuKind.track; } }
+            MenuDivider { }
+            for playlist in root.playlists: MenuLine {
+                icon: Icons.note;
+                title: playlist.name;
+                clicked => { root.menu = MenuKind.none; root.add-to-playlist(playlist.id); }
+            }
+        }
+        if root.menu == MenuKind.playlist: Menu {
+            at-x: root.menu-x;
+            at-y: root.menu-y;
+            dismiss => { root.menu = MenuKind.none; }
+            MenuHead { title: root.chosen.name; }
+            MenuDivider { }
+            MenuLine { icon: Icons.link; title: root.chosen.shared ? "Shared…" : "Share…"; clicked => { root.menu = MenuKind.none; root.page = Page.share-playlist; } }
+            MenuLine { icon: Icons.edit; title: "Rename…"; clicked => { root.menu = MenuKind.none; root.page = Page.rename-playlist; } }
+            MenuLine {
+                icon: Icons.eye-off;
+                title: "Hide tab";
+                enabled: root.tabs.length > 1;
+                clicked => { root.menu = MenuKind.none; root.hide-tab(root.chosen-tab.id, root.is-open(root.chosen-tab.id)); }
+            }
+            MenuLine {
+                icon: Icons.trash;
+                title: "Delete playlist…";
+                danger: true;
+                clicked => { root.menu = MenuKind.none; root.page = Page.remove-playlist; }
             }
         }
     }
