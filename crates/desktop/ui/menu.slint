@@ -1,7 +1,35 @@
 import { Icons, Theme } from "theme.slint";
 
+// `sort`, `sleep` and `playlists` open from the main and the track's menu.
+export enum MenuKind { main, sort, sleep, smart, new, tab, track, playlists, playlist }
+
+export enum MenuRowKind { choice, title, divider }
+
+export struct MenuRow {
+    kind: MenuRowKind,
+    icon: string,
+    title: string,
+    details: string,
+    disabled: bool,
+    // For what cannot be undone.
+    danger: bool,
+    // Leads to more choices.
+    opens: bool,
+    checked: bool,
+}
+
+// The window has to be as large as its lines before they are there to measure.
+export global MenuSizes {
+    out property <length> width: max(236px, 19 * Theme.size);
+    out property <length> line: max(32px, 1.8 * Theme.size);
+    out property <length> divider: 9px;
+    out property <length> head: 15px + 1.5 * Theme.size;
+    out property <length> tall-head: head + 18px;
+    out property <length> padding: 6px;
+}
+
 // One choice in a menu.
-export component MenuLine {
+component MenuLine {
     in property <string> icon;
     in property <string> title;
     in property <bool> enabled: true;
@@ -10,18 +38,21 @@ export component MenuLine {
     // Leads to more choices.
     in property <bool> opens;
     in property <bool> checked;
+    // Under the pointer, or reached with the arrows.
+    in-out property <bool> lit;
     callback clicked();
-    height: 32px;
+    callback hovered(bool);
+    height: MenuSizes.line;
     opacity: enabled ? 1 : 0.4;
     accessible-role: button;
     accessible-label: title;
     accessible-enabled: enabled;
     accessible-action-default => { if (root.enabled) { root.clicked(); } }
-    property <color> lit: danger ? Theme.error : Theme.accent;
+    property <color> highlight: danger ? Theme.error : Theme.accent;
 
     Rectangle {
         border-radius: 7px;
-        background: !area.has-hover ? transparent : root.danger ? Theme.error.transparentize(0.85) : Theme.raised;
+        background: !root.lit || !root.enabled ? transparent : root.danger ? Theme.error.transparentize(0.85) : Theme.raised;
     }
     HorizontalLayout {
         padding-left: 10px;
@@ -35,12 +66,12 @@ export component MenuLine {
                 viewbox-width: 24;
                 viewbox-height: 24;
                 commands: root.icon;
-                fill: area.has-hover ? root.lit : Theme.dim;
+                fill: root.lit ? root.highlight : Theme.dim;
             }
         }
         Text {
             text: root.title;
-            color: root.danger && area.has-hover ? Theme.error : Theme.text;
+            color: root.danger && root.lit ? Theme.error : Theme.text;
             vertical-alignment: center;
             overflow: elide;
             horizontal-stretch: 1;
@@ -60,19 +91,21 @@ export component MenuLine {
     area := TouchArea {
         enabled: root.enabled;
         mouse-cursor: pointer;
+        changed has-hover => { root.hovered(self.has-hover); }
         clicked => { root.clicked(); }
     }
 }
 
-export component MenuDivider {
-    height: 9px;
+component MenuDivider {
+    height: MenuSizes.divider;
     Rectangle { x: 8px; width: parent.width - 16px; height: 1px; background: Theme.line; }
 }
 
 // What the menu is about.
-export component MenuHead {
+component MenuHead {
     in property <string> title;
     in property <string> details;
+    height: details == "" ? MenuSizes.head : MenuSizes.tall-head;
     VerticalLayout {
         padding: 10px;
         padding-top: 7px;
@@ -95,47 +128,56 @@ export component MenuHead {
     }
 }
 
-// A menu at a place in the window, moved as needed to fit in. Drawn by the
-// player itself, so that it follows the look.
-export component Menu inherits Rectangle {
-    in property <length> at-x;
-    in property <length> at-y;
-    callback dismiss();
-    property <bool> shown;
-    width: 100%;
-    height: 100%;
-    init => { root.shown = true; }
+// A menu in a window of its own, so that it can reach over the edge of the
+// player's. Drawn by the player itself, so that it follows the look.
+export component MenuWindow inherits Window {
+    in property <[MenuRow]> rows;
+    in-out property <int> selected: -1;
+    callback chosen(int);
+    // Selects the next choice, or the previous one for -1.
+    callback step(int);
+    callback leave();
 
-    TouchArea {
-        pointer-event(event) => {
-            if (event.kind == PointerEventKind.down) { root.dismiss(); }
+    title: "Menu";
+    icon: @image-url("icon.png");
+    no-frame: true;
+    always-on-top: true;
+    background: Theme.popup;
+    default-font-family: Theme.font;
+    default-font-size: Theme.size;
+    forward-focus: keys;
+
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) { root.leave(); }
+            if (event.text == Key.DownArrow) { root.step(1); }
+            if (event.text == Key.UpArrow) { root.step(-1); }
+            if (event.text == Key.Return && root.selected >= 0) { root.chosen(root.selected); }
+            accept
         }
-        scroll-event(event) => { EventResult.accept }
-    }
-    card := Rectangle {
-        width: clamp(content.preferred-width, 236px, 320px);
-        height: min(content.preferred-height, root.height - 12px);
-        x: clamp(root.at-x, 6px, max(6px, root.width - self.width - 6px));
-        y: clamp(root.at-y, 6px, max(6px, root.height - self.height - 6px)) + (root.shown ? 0px : -6px);
-        opacity: root.shown ? 1 : 0;
-        animate opacity { duration: Theme.fade; }
-        animate y { duration: Theme.fade; easing: ease-out; }
-        background: Theme.popup;
-        border-radius: clamp(Theme.rounding, 10px, 16px);
-        border-width: 1px;
-        border-color: Theme.line;
-        drop-shadow-blur: 24px;
-        drop-shadow-offset-y: 6px;
-        drop-shadow-color: #00000070;
-        // The gaps between choices do nothing.
-        TouchArea { }
         Flickable {
             interactive: false;
             content-width: self.width;
             content-height: content.preferred-height;
             content := VerticalLayout {
-                padding: 6px;
-                @children
+                padding: MenuSizes.padding;
+                for row[i] in root.rows: VerticalLayout {
+                    if row.kind == MenuRowKind.choice: MenuLine {
+                        icon: row.icon;
+                        title: row.title;
+                        enabled: !row.disabled;
+                        danger: row.danger;
+                        opens: row.opens;
+                        checked: row.checked;
+                        lit: root.selected == i;
+                        hovered(inside) => {
+                            if (inside) { root.selected = i; } else if (root.selected == i) { root.selected = -1; }
+                        }
+                        clicked => { root.chosen(i); }
+                    }
+                    if row.kind == MenuRowKind.title: MenuHead { title: row.title; details: row.details; }
+                    if row.kind == MenuRowKind.divider: MenuDivider { }
+                }
             }
         }
     }

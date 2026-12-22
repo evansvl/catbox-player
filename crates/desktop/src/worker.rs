@@ -3,14 +3,16 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Sender, channel};
 
 use anyhow::Result;
 use catbox_core::cache::Cache;
-use catbox_core::media::audio_extension;
-use catbox_core::{Account, AddOutcome, Catbox, Endpoints, Library};
+use catbox_core::media::{audio_extension, write_tags};
+use catbox_core::{Account, AddOutcome, Catbox, Endpoints, Library, Track};
 
 use crate::app::cache_limit;
+use crate::fetch::{self, Fetched};
 use crate::secrets::Secrets;
 
 pub enum Job {
@@ -21,6 +23,7 @@ pub enum Job {
     Join(String),
     Sync,
     Upload(Vec<PathBuf>),
+    Import(Import),
     /// Make a playlist public, or bring its page up to date.
     Share(String),
     /// Take the page of a playlist down, and maybe the playlist itself.
@@ -30,15 +33,28 @@ pub enum Job {
     },
 }
 
+pub struct Import {
+    /// See [`fetch::program`].
+    pub program: PathBuf,
+    pub items: Vec<fetch::Item>,
+    /// Also make a playlist of this name.
+    pub playlist: Option<String>,
+    pub stop: Arc<AtomicBool>,
+}
+
 pub enum Update {
     /// Known now, or missing: ask the user.
     Account(Option<(Account, Catbox)>),
     LibraryChanged,
     /// Progress or an outcome for the status line.
     Status(String),
+    /// How far along the work of the last status is, from 0 to 1.
+    Progress(f32),
     Failed(String),
     /// The address of a playlist that is public now.
     Shared(String),
+    /// Work on an [`Import`] is over, well or not.
+    Imported,
     /// Changes were made that other devices should get.
     NeedsSync,
 }
@@ -47,15 +63,16 @@ pub fn start(
     dir: &Path,
     endpoints: Endpoints,
     cache: Arc<Cache>,
-    notify: impl Fn(Update) + Send + 'static,
+    notify: impl Fn(Update) + Send + Sync + 'static,
 ) -> Result<Sender<Job>> {
     let mut worker = Worker {
         library: Library::open(&dir.join("library.db"))?,
         secrets: Secrets::new(dir),
         endpoints,
         cache,
+        incoming: std::path::absolute(dir)?.join("incoming"),
         account: None,
-        notify: Box::new(notify),
+        notify: Arc::new(notify),
     };
     let (jobs, queue) = channel();
     std::thread::Builder::new()
@@ -75,8 +92,10 @@ struct Worker {
     secrets: Secrets,
     endpoints: Endpoints,
     cache: Arc<Cache>,
+    /// For files on their way from other sites to catbox.
+    incoming: PathBuf,
     account: Option<(Account, Catbox)>,
-    notify: Box<dyn Fn(Update) + Send>,
+    notify: Arc<dyn Fn(Update) + Send + Sync>,
 }
 
 impl Worker {
@@ -115,6 +134,13 @@ impl Worker {
             }
             Job::Sync => self.sync()?,
             Job::Upload(paths) => self.upload(paths)?,
+            Job::Import(import) => {
+                let result = self.import(import);
+                if let Err(error) = result {
+                    (self.notify)(Update::Failed(error.to_string()));
+                }
+                (self.notify)(Update::Imported);
+            }
             Job::Share(id) => {
                 if let Some((_, catbox)) = &self.account {
                     self.status("Sharing the playlist…");
@@ -184,7 +210,7 @@ impl Worker {
         for (i, path) in files.iter().enumerate() {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             self.status(&format!("Uploading {} of {}: {name}", i + 1, files.len()));
-            match self.library.upload(path, catbox) {
+            match self.library.upload_watched(path, catbox, self.progress()) {
                 Ok(AddOutcome::Added(track)) => {
                     added += 1;
                     // Without the copy the track is simply downloaded later.
@@ -195,12 +221,134 @@ impl Worker {
                 Err(error) => errors.push(format!("{name}: {error}")),
             }
         }
-        let mut summary = format!("Added: {added}");
-        if known > 0 {
-            summary += &format!(", already there: {known}");
-        }
         if added > 0 {
             (self.notify)(Update::NeedsSync);
+        }
+        self.sum_up("Added", added, known, &errors);
+        Ok(())
+    }
+
+    /// Downloads tracks from other sites and uploads them. One that does not
+    /// work does not stop the others.
+    fn import(&mut self, import: Import) -> Result<()> {
+        if self.account.is_none() {
+            return Ok(());
+        }
+        let count = import.items.len();
+        let (mut added, mut known) = (0, 0);
+        let mut tracks: Vec<Track> = Vec::new();
+        let mut errors = Vec::new();
+        for (i, item) in import.items.iter().enumerate() {
+            if import.stop.load(Ordering::Relaxed) {
+                break;
+            }
+            let what = format!("{} of {count}: {}", i + 1, item.title);
+            match self.import_one(&import, item, &what) {
+                Ok(outcomes) => {
+                    for outcome in outcomes {
+                        let (AddOutcome::Added(track) | AddOutcome::AlreadyThere(track)) = &outcome;
+                        tracks.push(track.clone());
+                        match outcome {
+                            AddOutcome::Added(_) => added += 1,
+                            AddOutcome::AlreadyThere(_) => known += 1,
+                        }
+                    }
+                }
+                Err(_) if import.stop.load(Ordering::Relaxed) => {}
+                Err(error) => errors.push(format!("{}: {error}", item.title)),
+            }
+            let _ = std::fs::remove_dir_all(&self.incoming);
+        }
+        if let Some(name) = import.playlist.filter(|_| !tracks.is_empty()) {
+            // The rest of an album goes where the first part went.
+            let known = self
+                .library
+                .playlists()?
+                .into_iter()
+                .find(|p| p.name == name);
+            let mut playlist = match known {
+                Some(playlist) => playlist,
+                None => self.library.create_playlist(&name)?,
+            };
+            for track in &tracks {
+                if !playlist.tracks.contains(&track.file) {
+                    playlist.tracks.push(track.file.clone());
+                }
+            }
+            self.library.save_playlist(&playlist)?;
+        }
+        if !tracks.is_empty() {
+            (self.notify)(Update::LibraryChanged);
+            (self.notify)(Update::NeedsSync);
+        }
+        self.sum_up("Imported", added, known, &errors);
+        Ok(())
+    }
+
+    fn import_one(
+        &mut self,
+        import: &Import,
+        item: &fetch::Item,
+        what: &str,
+    ) -> Result<Vec<AddOutcome>> {
+        // Sites may give another file each time, so the contents do not tell.
+        let mark = format!("imported.{}.{}", item.index.unwrap_or(0), item.url);
+        if let Some(file) = self.library.setting(&mark)?
+            && let Some(track) = self.library.track(&file)?
+        {
+            return Ok(vec![AddOutcome::AlreadyThere(track)]);
+        }
+        std::fs::create_dir_all(&self.incoming)?;
+        self.status(&format!("Downloading {what}…"));
+        let fetched = fetch::fetch(
+            &import.program,
+            item,
+            &self.incoming,
+            &import.stop,
+            self.progress(),
+        )?;
+        self.status(&format!("Uploading {what}…"));
+        let single = fetched.len() == 1;
+        let mut outcomes = Vec::new();
+        for file in &fetched {
+            outcomes.push(self.add_fetched(file)?);
+        }
+        if let [AddOutcome::Added(track) | AddOutcome::AlreadyThere(track)] = &outcomes[..]
+            && single
+        {
+            self.library.set_setting(&mark, &track.file)?;
+        }
+        Ok(outcomes)
+    }
+
+    fn add_fetched(&mut self, Fetched { path, tags }: &Fetched) -> Result<AddOutcome> {
+        let Some((_, catbox)) = &self.account else {
+            anyhow::bail!("there is no library");
+        };
+        // Without tags in the file the library still gets the names.
+        let _ = write_tags(path, tags);
+        let mut outcome = self.library.upload_watched(path, catbox, self.progress())?;
+        if let AddOutcome::Added(track) = &mut outcome {
+            let some = |text: &str| Some(text.to_owned()).filter(|t| !t.is_empty());
+            let mut named = track.clone();
+            named.title = some(&tags.title).unwrap_or(named.title);
+            named.artist = some(&tags.artist).or(named.artist);
+            named.album = some(&tags.album).or(named.album);
+            if named != *track {
+                self.library.update_track(&named)?;
+                *track = named;
+            }
+            // Without the copy the track is simply downloaded later.
+            let _ = self.cache.add_local(path, track, cache_limit());
+            (self.notify)(Update::LibraryChanged);
+        }
+        Ok(outcome)
+    }
+
+    fn sum_up(&self, what: &str, added: usize, known: usize, errors: &[String]) {
+        let mut summary = format!("{what}: {added}");
+        if known > 0 {
+            summary += &format!(", already there: {known}");
         }
         match errors.first() {
             Some(first) => (self.notify)(Update::Failed(format!(
@@ -209,7 +357,18 @@ impl Worker {
             ))),
             None => self.status(&summary),
         }
-        Ok(())
+    }
+
+    /// Passes progress on, in whole percents so as not to flood the window.
+    fn progress(&self) -> impl Fn(f32) + Send + Sync + 'static {
+        let notify = self.notify.clone();
+        let last = AtomicU32::new(u32::MAX);
+        move |done| {
+            let percent = (done * 100.0) as u32;
+            if last.swap(percent, Ordering::Relaxed) != percent {
+                notify(Update::Progress(done));
+            }
+        }
     }
 
     fn status(&self, text: &str) {

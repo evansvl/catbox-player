@@ -1,6 +1,125 @@
-import { Palette } from "std-widgets.slint";
-import { Icons, Theme } from "theme.slint";
+import { Fill, Icons, Theme } from "theme.slint";
 import { IconButton } from "widgets.slint";
+import { LyricLine, LyricsView } from "now.slint";
+
+export enum MiniWords { title, below, none }
+export enum LineEffect { none, fade, rise, wipe }
+// Left or top, right or bottom.
+export enum MiniSide { start, end, none }
+
+// What a look says about the mini player, see style.rs.
+export struct MiniLook {
+    height: length,
+    lyrics: MiniWords,
+    lines: int,
+    size: length,
+    // 0 left, 1 center, 2 right.
+    align: int,
+    effect: LineEffect,
+    cover: MiniSide,
+    buttons: bool,
+    buttons-on-hover: bool,
+    progress: MiniSide,
+    // One of these, or `background`.
+    plain: bool,
+    over-cover: bool,
+    background: Fill,
+    on-top: bool,
+}
+
+// One line at a time; the next one takes the place of the last.
+component SungLine inherits Rectangle {
+    in property <string> text;
+    in property <color> ink;
+    in property <length> size;
+    in property <int> weight: 400;
+    in property <TextHorizontalAlignment> align;
+    in property <LineEffect> effect;
+    property <string> shown;
+    property <string> last;
+    property <bool> moving;
+    property <duration> started;
+    property <duration> time: effect == LineEffect.wipe ? 3 * Theme.lyrics-scroll : Theme.lyrics-scroll;
+    // How far the next line has come in.
+    property <float> part: moving ? clamp((animation-tick() - started) / max(time, 1ms), 0, 1) : 1;
+    property <float> soft: 1 - (1 - part) * (1 - part);
+    // A long line gets smaller before it is cut off.
+    property <length> fitting: size * clamp(root.width / max(ruler.preferred-width, 1px), 0.75, 1);
+    changed text => {
+        root.last = root.shown;
+        root.shown = root.text;
+        root.started = animation-tick();
+        root.moving = root.effect != LineEffect.none && Theme.lyrics-scroll > 0ms;
+    }
+    init => { root.shown = root.text; }
+    clip: true;
+    preferred-height: size * 1.5;
+    min-width: 0;
+    preferred-width: 0;
+    horizontal-stretch: 1;
+    accessible-role: AccessibleRole.text;
+    accessible-label: text;
+
+    Timer {
+        interval: max(root.time, 1ms);
+        running: root.moving;
+        triggered => { root.moving = false; }
+    }
+    ruler := Text {
+        visible: false;
+        text: root.shown;
+        font-size: root.size;
+        font-weight: root.weight;
+    }
+    if root.moving && root.effect == LineEffect.rise: Text {
+        y: -root.soft * root.height;
+        width: 100%;
+        height: 100%;
+        opacity: 1 - root.soft;
+        text: root.last;
+        color: root.ink;
+        font-size: root.fitting;
+        font-weight: root.weight;
+        horizontal-alignment: root.align;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+    Rectangle {
+        x: 0;
+        y: root.effect == LineEffect.rise ? (1 - root.soft) * root.height : 0px;
+        width: root.effect == LineEffect.wipe ? root.part * root.width : root.width;
+        height: root.height;
+        clip: root.effect == LineEffect.wipe;
+        opacity: root.effect == LineEffect.wipe ? 1 : root.soft;
+        Text {
+            x: 0;
+            width: root.width;
+            height: 100%;
+            text: root.shown;
+            color: root.ink;
+            font-size: root.fitting;
+            font-weight: root.weight;
+            horizontal-alignment: root.align;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+    }
+}
+
+component Picture inherits Rectangle {
+    in property <image> source;
+    background: Theme.raised;
+    border-radius: min(Theme.cover-rounding, self.width / 2);
+    clip: true;
+    Image {
+        width: 100%;
+        height: 100%;
+        source: root.source;
+        image-fit: ImageFit.cover;
+    }
+}
 
 // A small player that stays above other windows, in place of the big one.
 export component MiniWindow inherits Window {
@@ -8,6 +127,18 @@ export component MiniWindow inherits Window {
     in property <string> artist;
     // The line being sung, if it is known.
     in property <string> line;
+    in property <string> file;
+    in property <[LyricLine]> lyrics;
+    in property <int> line-number: -1;
+    in property <bool> synced;
+    in property <image> backdrop;
+    in property <MiniLook> look;
+    property <TextHorizontalAlignment> align: look.align == 0 ? TextHorizontalAlignment.left : look.align == 1 ? TextHorizontalAlignment.center : TextHorizontalAlignment.right;
+    property <bool> below: look.lyrics == MiniWords.below;
+    property <length> words-height: below ? look.lines * max(look.size * 1.35 + 6px, 20px) + 14px : 0px;
+    out property <length> wanted-height: look.height + words-height;
+    // Buttons take room from the text only while they are there.
+    property <bool> buttons-shown: look.buttons && (!look.buttons-on-hover || hover.has-hover);
     in property <image> cover;
     in property <bool> playing;
     in property <float> progress;
@@ -23,27 +154,31 @@ export component MiniWindow inherits Window {
     title: "Mini player";
     icon: @image-url("icon.png");
     no-frame: true;
-    always-on-top: true;
+    always-on-top: look.on-top;
     resize-border-width: 5px;
-    min-width: 300px;
+    min-width: 280px;
     preferred-width: 380px;
     max-width: 900px;
-    min-height: 84px;
-    max-height: 84px;
+    min-height: wanted-height;
+    preferred-height: wanted-height;
+    max-height: wanted-height;
     background: Theme.see-through ? transparent : Theme.tool-window;
     default-font-family: Theme.font;
     default-font-size: Theme.size;
-    property <bool> light: Theme.light;
-    function follow-theme() {
-        Palette.color-scheme = light ? ColorScheme.light : ColorScheme.dark;
-    }
-    changed light => { root.follow-theme(); }
-    init => { root.follow-theme(); }
     forward-focus: keys;
 
-    if Theme.see-through: Rectangle { background: Theme.tool-window; }
-    // It has no title bar, so all of it can be dragged.
-    WindowMoveArea { }
+    if look.plain && Theme.see-through: Rectangle { background: Theme.tool-window; }
+    if look.over-cover: Rectangle {
+        background: Theme.popup;
+        Image {
+            width: 100%;
+            height: 100%;
+            source: root.backdrop;
+            image-fit: ImageFit.cover;
+            opacity: 0.33;
+        }
+    }
+    if !look.plain && !look.over-cover: Rectangle { background: Theme.preview(look.background); }
     keys := FocusScope {
         capture-key-pressed(event) => {
             if (event.text == Key.Escape) {
@@ -52,64 +187,97 @@ export component MiniWindow inherits Window {
             }
             return root.key(event.text, event.modifiers.control, event.modifiers.shift, event.modifiers.alt) ? accept : reject;
         }
-        HorizontalLayout {
-            padding: 8px;
-            padding-right: 6px;
-            spacing: 4px;
-            Rectangle {
-                width: 68px;
-                background: Theme.raised;
-                border-radius: min(Theme.cover-rounding, 34px);
-                clip: true;
-                Image {
-                    width: 100%;
-                    height: 100%;
-                    source: root.cover;
-                    image-fit: ImageFit.cover;
-                }
-            }
+        hover := TouchArea {
+            // It has no title bar, so all of it can be dragged.
+            WindowMoveArea { }
             VerticalLayout {
-                horizontal-stretch: 1;
-                min-width: 0;
-                padding-left: 8px;
-                alignment: center;
-                spacing: 4px;
-                Text {
-                    text: root.song == "" ? "Nothing is playing" : root.song;
-                    color: Theme.text;
-                    font-weight: 600;
-                    overflow: elide;
-                }
-                Text {
-                    text: root.line != "" ? root.line : root.artist;
-                    color: root.line != "" ? Theme.accent : Theme.dim;
-                    font-size: 12px;
-                    overflow: elide;
-                }
-            }
-            VerticalLayout {
-                alignment: center;
                 HorizontalLayout {
-                    IconButton { label: "Previous"; icon: Icons.previous; clicked => { root.previous(); } }
-                    IconButton {
-                        label: root.playing ? "Pause" : "Play";
-                        icon: root.playing ? Icons.pause : Icons.play;
-                        icon-size: 20px;
-                        clicked => { root.toggle(); }
+                    height: root.look.height;
+                    padding: 8px;
+                    padding-left: root.look.cover == MiniSide.start ? 8px : 14px;
+                    padding-right: root.buttons-shown ? 6px : root.look.cover == MiniSide.end ? 8px : 14px;
+                    spacing: 4px;
+                    if root.look.cover == MiniSide.start: Picture { width: root.look.height - 16px; source: root.cover; }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        min-width: 0;
+                        padding-left: root.look.cover == MiniSide.start ? 8px : 0px;
+                        padding-right: root.look.cover == MiniSide.end ? 8px : 0px;
+                        alignment: center;
+                        spacing: 3px;
+                        Text {
+                            text: root.song == "" ? "Nothing is playing" : root.song;
+                            color: Theme.text;
+                            font-weight: 600;
+                            overflow: elide;
+                        }
+                        SungLine {
+                            property <bool> sung: root.look.lyrics == MiniWords.title && root.line != "";
+                            text: self.sung ? root.line : root.artist;
+                            ink: self.sung ? Theme.accent : Theme.dim;
+                            size: 12px;
+                            align: TextHorizontalAlignment.left;
+                            effect: root.look.effect;
+                        }
                     }
-                    IconButton { label: "Next"; icon: Icons.next; clicked => { root.next(); } }
+                    if root.buttons-shown: VerticalLayout {
+                        alignment: center;
+                        HorizontalLayout {
+                            IconButton { label: "Previous"; icon: Icons.previous; clicked => { root.previous(); } }
+                            IconButton {
+                                label: root.playing ? "Pause" : "Play";
+                                icon: root.playing ? Icons.pause : Icons.play;
+                                icon-size: 20px;
+                                clicked => { root.toggle(); }
+                            }
+                            IconButton { label: "Next"; icon: Icons.next; clicked => { root.next(); } }
+                        }
+                    }
+                    if root.buttons-shown: VerticalLayout {
+                        alignment: center;
+                        IconButton { label: "Close"; icon: Icons.close; icon-size: 10px; clicked => { root.close-player(); } }
+                        IconButton { label: "Open player"; icon: Icons.expand; icon-size: 12px; clicked => { root.expand(); } }
+                    }
+                    if root.look.cover == MiniSide.end: Picture { width: root.look.height - 16px; source: root.cover; }
                 }
-            }
-            VerticalLayout {
-                alignment: center;
-                IconButton { label: "Close"; icon: Icons.close; icon-size: 10px; clicked => { root.close-player(); } }
-                IconButton { label: "Open player"; icon: Icons.expand; icon-size: 12px; clicked => { root.expand(); } }
+                if root.below: Rectangle {
+                    height: root.words-height;
+                    Rectangle { x: 12px; y: 0; width: parent.width - 24px; height: 1px; background: Theme.line; }
+                    if root.synced && root.look.lines > 1: LyricsView {
+                        x: 0;
+                        y: 6px;
+                        width: parent.width;
+                        height: parent.height - 12px;
+                        clip: true;
+                        file: root.file;
+                        lyrics: root.lyrics;
+                        synced: true;
+                        line: root.line-number;
+                        size: root.look.size;
+                        gap: 6px;
+                        align: root.align;
+                    }
+                    if !root.synced || root.look.lines == 1: SungLine {
+                        x: 16px;
+                        y: 4px;
+                        width: parent.width - 32px;
+                        height: parent.height - 8px;
+                        text: root.synced ? (root.line == "" ? "♪" : root.line) : root.song == "" ? "" : "No timed lyrics for this track";
+                        ink: !root.synced ? Theme.faint : Theme.accent;
+                        size: root.synced ? root.look.size : min(root.look.size, 13px);
+                        weight: root.synced ? 600 : 400;
+                        align: root.align;
+                        effect: root.look.effect;
+                    }
+                    // Over the lyrics, which would take the pointer.
+                    WindowMoveArea { }
+                }
             }
         }
     }
-    Rectangle {
+    if look.progress != MiniSide.none: Rectangle {
         x: 0;
-        y: parent.height - self.height;
+        y: look.progress == MiniSide.start ? 0px : parent.height - self.height;
         width: parent.width * clamp(root.progress, 0, 1);
         height: 2px;
         background: Theme.accent;

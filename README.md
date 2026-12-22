@@ -16,14 +16,15 @@ Upload your songs once and listen on every computer, with playlists, lyrics and 
 
 ## What it does
 
-- 🎵 **Plays right away.** A track starts before it has fully downloaded, and what you played stays on disk for when you are offline.
-- 🔄 **Keeps devices in step.** Likes, playlists, lyrics and statistics are the same everywhere, and encrypted on the way.
-- 🎤 **Shows lyrics**, line by line, from the file or found online.
-- 🎨 **Looks how you want.** Pick one of the ready looks or write your own.
-- 🎧 **Sounds how you want.** Equalizer, equal loudness, crossfade, and albums without gaps.
-- 🔗 **Shares.** Send friends one link to a track or a whole playlist. They don't need the player.
-- 📊 **Remembers** what you listened to this month, this year and ever.
-- ✨ **And the small things:** mini player, full screen, sleep timer, media keys, playing on from the tray, Discord status if you want it.
+- **Plays right away.** A track starts before it has fully downloaded, and what you played stays on disk for when you are offline.
+- **Brings music in** from YouTube, SoundCloud, Bandcamp and [many other sites](https://github.com/evansvl/catbox-player/wiki/Importing-music), by a link or a search.
+- **Keeps devices in step.** Likes, playlists, lyrics and statistics are the same everywhere, and encrypted on the way.
+- **Shows lyrics**, line by line, from the file or found online.
+- **Looks how you want.** Pick one of the ready looks or write your own.
+- **Sounds how you want.** Equalizer, equal loudness, crossfade, and albums without gaps.
+- **Shares.** Send friends one link to a track or a whole playlist. They don't need the player.
+- **Remembers** what you listened to this month, this year and ever.
+- **And the small things:** mini player, full screen, sleep timer, media keys, playing on from the tray, Discord status if you want it.
 
 MP3, FLAC, Ogg Vorbis, Opus, AAC/M4A, WAV and AIFF all play.
 

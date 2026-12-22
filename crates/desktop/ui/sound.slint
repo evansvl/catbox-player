@@ -1,4 +1,4 @@
-import { ComboBox } from "std-widgets.slint";
+import { Picker } from "controls.slint";
 import { Theme } from "theme.slint";
 import { Bar, Choice, Toggle } from "widgets.slint";
 
@@ -157,12 +157,12 @@ export component SoundSettings inherits VerticalLayout {
             toggled => { root.set-equalizer(!root.equalizer); }
         }
         Rectangle { horizontal-stretch: 1; }
-        ComboBox {
+        Picker {
             width: 160px;
-            accessible-label: "Preset";
+            label: "Preset";
             model: root.presets;
             current-index <=> root.preset;
-            selected => { root.choose-preset(self.current-index); }
+            selected(index) => { root.choose-preset(index); }
         }
     }
     HorizontalLayout {

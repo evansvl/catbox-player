@@ -1,17 +1,21 @@
 //! The small windows beside the player's own.
 
 use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use slint::winit_030::WinitWindowAccessor;
 use slint::winit_030::winit::monitor::MonitorHandle;
-use slint::{Color, ComponentHandle, LogicalSize, PhysicalPosition, Timer, Weak, Window};
+use slint::{
+    Color, ComponentHandle, Global, LogicalSize, Model, PhysicalPosition, SharedString, Timer,
+    Weak, Window,
+};
 
 use crate::looks::{self, Frame};
 use crate::style::Style;
 use crate::{
-    AboutWindow, LooksWindow, LyricsWindow, MiniWindow, PairWindow, SettingsWindow, SoundWindow,
-    StatsWindow, Theme,
+    AboutWindow, ImportWindow, LooksWindow, LyricsWindow, MenuRow, MenuRowKind, MenuSizes,
+    MenuWindow, MiniWindow, PairWindow, Popups, SettingsWindow, SoundWindow, StatsWindow, Theme,
 };
 
 /// Between the player and a window beside it.
@@ -23,18 +27,71 @@ pub struct Windows {
     pub sound: SoundWindow,
     pub looks: LooksWindow,
     pub lyrics: LyricsWindow,
+    pub import: ImportWindow,
     pub pair: PairWindow,
     pub about: AboutWindow,
     pub settings: SettingsWindow,
     pub stats: StatsWindow,
     pub mini: MiniWindow,
+    pub menu: MenuWindow,
     frame: Cell<Option<Frame>>,
+    mini_width: Cell<f32>,
+}
+
+/// Calls with a window, while there is one.
+pub type Owner = Rc<dyn Fn(&dyn Fn(&Window))>;
+
+pub fn owner<T: ComponentHandle + 'static>(window: &T) -> Owner {
+    let weak = window.as_weak();
+    Rc::new(move |act| {
+        if let Some(window) = weak.upgrade() {
+            act(window.window());
+        }
+    })
+}
+
+/// A part of a window asks to choose one of a few.
+pub struct Question {
+    pub owner: Owner,
+    pub titles: Vec<SharedString>,
+    /// The one that is on, or -1.
+    pub checked: i32,
+    /// In the window.
+    pub at: (f32, f32),
+    pub answer: Rc<dyn Fn(i32)>,
+}
+
+pub fn on_question<T>(window: &T, ask: fn(Question))
+where
+    T: ComponentHandle + 'static,
+    for<'a> Popups<'a>: Global<'a, T>,
+{
+    let weak = window.as_weak();
+    window
+        .global::<Popups>()
+        .on_show(move |titles, checked, x, y| {
+            let Some(window) = weak.upgrade() else { return };
+            let weak = weak.clone();
+            ask(Question {
+                owner: owner(&window),
+                titles: titles.iter().collect(),
+                checked,
+                at: (x, y),
+                answer: Rc::new(move |choice| {
+                    if let Some(window) = weak.upgrade() {
+                        let popups = window.global::<Popups>();
+                        popups.set_answer(choice);
+                        popups.set_answered(popups.get_asked());
+                    }
+                }),
+            });
+        });
 }
 
 /// Does the same with every window; they are of different types.
 macro_rules! each {
     ($windows:expr, |$window:ident| $body:expr) => {
-        each!($windows, |$window| $body, sound looks lyrics pair about settings stats mini)
+        each!($windows, |$window| $body, sound looks lyrics import pair about settings stats mini menu)
     };
     ($windows:expr, |$window:ident| $body:expr, $($name:ident)*) => {
         $({
@@ -50,12 +107,15 @@ impl Windows {
             sound: SoundWindow::new()?,
             looks: LooksWindow::new()?,
             lyrics: LyricsWindow::new()?,
+            import: ImportWindow::new()?,
             pair: PairWindow::new()?,
             about: AboutWindow::new()?,
             settings: SettingsWindow::new()?,
             stats: StatsWindow::new()?,
             mini: MiniWindow::new()?,
+            menu: MenuWindow::new()?,
             frame: Cell::default(),
+            mini_width: Cell::default(),
         };
         each!(windows, |window| {
             let weak = window.as_weak();
@@ -71,10 +131,36 @@ impl Windows {
             looks::apply(style, window);
             looks::shape_window(frame, window.window());
         });
+        let old = self.mini_size();
+        self.mini.set_look(looks::mini_look(&style.mini));
+        self.mini_width.set(style.mini.width);
+        if self.mini.window().is_visible() && self.mini_size() != old {
+            let (width, height) = self.mini_size();
+            let weak = self.mini.as_weak();
+            // The window has to learn its new limits first.
+            Timer::single_shot(Duration::from_millis(30), move || {
+                let Some(mini) = weak.upgrade() else { return };
+                let window = mini.window();
+                window.set_size(LogicalSize::new(width, height));
+                // It may have been in a corner of the screen.
+                if let Some(screen) = screen_of(window) {
+                    let (scale, place) = (window.scale_factor(), window.position());
+                    let x = place.x.min(screen.right - (width * scale) as i32);
+                    let y = place.y.min(screen.bottom - (height * scale) as i32);
+                    if (x, y) != (place.x, place.y) {
+                        window.set_position(PhysicalPosition::new(x, y));
+                    }
+                }
+            });
+        }
     }
 
     pub fn set_accent(&self, accent: Color) {
         each!(self, |window| window.global::<Theme>().set_accent(accent));
+    }
+
+    pub fn on_question(&self, ask: fn(Question)) {
+        each!(self, |window| on_question(window, ask));
     }
 
     /// The program ends with its last window, so they go with the player's.
@@ -110,13 +196,17 @@ impl Windows {
         self.show(window);
     }
 
+    fn mini_size(&self) -> (f32, f32) {
+        (self.mini_width.get(), self.mini.get_wanted_height())
+    }
+
     /// Shows the mini player where it was left, or in the corner of the screen.
     pub fn open_mini(&self, place: Option<(i32, i32)>, player: &Window) {
-        const SIZE: (f32, f32) = (380.0, 84.0);
+        let size = self.mini_size();
         let mini = self.mini.window();
         if !mini.is_visible() {
             let scale = player.scale_factor();
-            let (width, height) = ((SIZE.0 * scale) as i32, (SIZE.1 * scale) as i32);
+            let (width, height) = ((size.0 * scale) as i32, (size.1 * scale) as i32);
             let seen = |place: &(i32, i32)| {
                 let area = Area::new(place.0, place.1, width, height);
                 screens(player).iter().any(|screen| screen.contains(&area))
@@ -126,12 +216,61 @@ impl Windows {
                 let gap = (2.0 * GAP * scale) as i32;
                 Some((screen.right - width - gap, screen.bottom - height - gap))
             };
-            mini.set_size(LogicalSize::new(SIZE.0, SIZE.1));
+            mini.set_size(LogicalSize::new(size.0, size.1));
             if let Some((x, y)) = place.filter(seen).or_else(corner) {
                 mini.set_position(PhysicalPosition::new(x, y));
             }
         }
         self.show(&self.mini);
+    }
+
+    /// Shows the menu, or fits it to what it has now. `(x, y)` is a place in
+    /// the window it belongs to.
+    pub fn open_menu(&self, rows: &[MenuRow], (x, y): (f32, f32), owner: &Window) {
+        let menu = self.menu.window();
+        let scale = owner.scale_factor();
+        let inside = owner
+            .with_winit_window(|window| window.inner_position().ok())
+            .flatten();
+        let corner =
+            inside.map_or_else(|| (owner.position().x, owner.position().y), |p| (p.x, p.y));
+        let at = (corner.0 + (x * scale) as i32, corner.1 + (y * scale) as i32);
+        let screens = screens(owner);
+        let screen = screens.iter().find(|screen| screen.has(at)).copied();
+        let sizes = self.menu.global::<MenuSizes>();
+        let width = sizes.get_width();
+        let height = |row: &MenuRow| match row.kind {
+            MenuRowKind::Choice => sizes.get_line(),
+            MenuRowKind::Divider => sizes.get_divider(),
+            MenuRowKind::Title if row.details.is_empty() => sizes.get_head(),
+            MenuRowKind::Title => sizes.get_tall_head(),
+        };
+        let height = 2.0 * sizes.get_padding() + rows.iter().map(height).sum::<f32>();
+
+        let room = screen.map_or(f32::MAX, |s| (s.bottom - s.top) as f32 / scale);
+        let height = height.min(room);
+        let size = (
+            (width * scale).ceil() as i32,
+            (height * scale).ceil() as i32,
+        );
+        let (x, y) = place_menu(size, at, screen);
+        menu.set_size(LogicalSize::new(width, height));
+        menu.set_position(PhysicalPosition::new(x, y));
+        if menu.is_visible() {
+            return;
+        }
+        self.show(&self.menu);
+        #[cfg(windows)]
+        {
+            let weak = self.menu.as_weak();
+            Timer::single_shot(Duration::ZERO, move || {
+                use slint::winit_030::winit::platform::windows::WindowExtWindows;
+                if let Some(menu) = weak.upgrade() {
+                    let window = menu.window();
+                    window.with_winit_window(|window| window.set_skip_taskbar(true));
+                }
+            });
+        }
     }
 
     /// Shows a window, which may have been hidden, in its frame and in front.
@@ -208,6 +347,10 @@ impl Area {
             && self.bottom >= other.bottom
     }
 
+    fn has(&self, (x, y): (i32, i32)) -> bool {
+        (self.left..self.right).contains(&x) && (self.top..self.bottom).contains(&y)
+    }
+
     fn overlaps(&self, other: &Self) -> bool {
         self.left < other.right
             && other.left < self.right
@@ -264,6 +407,27 @@ fn place(
         .unwrap_or_else(|| inside(middle.0, middle.1))
 }
 
+/// A menu opens down and to the right of the pointer, or to the other side
+/// where the screen ends.
+fn place_menu((width, height): (i32, i32), (x, y): (i32, i32), screen: Option<Area>) -> (i32, i32) {
+    let Some(screen) = screen else {
+        return (x, y);
+    };
+    let along = |at: i32, size: i32, from: i32, to: i32| {
+        if at + size <= to {
+            at
+        } else if at - size >= from {
+            at - size
+        } else {
+            (to - size).max(from)
+        }
+    };
+    (
+        along(x, width, screen.left, screen.right),
+        along(y, height, screen.top, screen.bottom),
+    )
+}
+
 fn hide<T: ComponentHandle>(window: &Weak<T>) {
     if let Some(window) = window.upgrade() {
         // Fails only without a native window, which is as good as hidden.
@@ -288,6 +452,15 @@ mod tests {
 
     fn beside(player: Area, others: &[Area]) -> (i32, i32) {
         place((400, 500), player, Some(SCREEN), others, 10)
+    }
+
+    #[test]
+    fn a_menu_stays_on_the_screen() {
+        let at = |x, y| place_menu((200, 300), (x, y), Some(SCREEN));
+        assert_eq!(at(10, 20), (10, 20));
+        assert_eq!(at(1900, 990), (1700, 690));
+        let low = Area::new(0, 0, 1920, 400);
+        assert_eq!(place_menu((200, 300), (10, 200), Some(low)), (10, 100));
     }
 
     #[test]

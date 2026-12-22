@@ -73,6 +73,17 @@ impl Library {
     /// Uploads an audio file and adds it to the library, together with lyrics
     /// from an `.lrc` file of the same name if there is one.
     pub fn upload(&mut self, path: &Path, catbox: &Catbox) -> Result<AddOutcome> {
+        self.upload_watched(path, catbox, |_| {})
+    }
+
+    /// Like [`upload`](Self::upload), and tells `progress` how much of the file
+    /// has been sent, from 0 to 1.
+    pub fn upload_watched(
+        &mut self,
+        path: &Path,
+        catbox: &Catbox,
+        progress: impl Fn(f32) + Send + 'static,
+    ) -> Result<AddOutcome> {
         let extension = audio_extension(path)
             .ok_or_else(|| Error::Invalid(format!("{}: not an audio file", path.display())))?;
         // Reading tags first also catches files that are not really audio.
@@ -82,7 +93,7 @@ impl Library {
             return Ok(AddOutcome::AlreadyThere(track));
         }
         // The original name could be private; catbox only needs the extension.
-        let file = catbox.upload_path(path, &format!("track.{extension}"))?;
+        let file = catbox.upload_path(path, &format!("track.{extension}"), progress)?;
         let fallback = path.file_stem().map(|s| s.to_string_lossy().into_owned());
         let outcome = self.add(file, fallback, tags, sha256, size)?;
         if let (AddOutcome::Added(track), Some(lyrics)) = (&outcome, lyrics_beside(path)) {

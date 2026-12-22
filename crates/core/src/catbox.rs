@@ -44,6 +44,23 @@ pub struct Catbox {
     userhash: Userhash,
 }
 
+/// A file that tells how much of it has been read.
+struct Watched<F> {
+    file: std::fs::File,
+    read: u64,
+    size: u64,
+    progress: F,
+}
+
+impl<F: Fn(f32)> Read for Watched<F> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.file.read(buffer)?;
+        self.read += n as u64;
+        (self.progress)((self.read as f64 / self.size.max(1) as f64).min(1.0) as f32);
+        Ok(n)
+    }
+}
+
 impl Catbox {
     pub fn new(userhash: Userhash, endpoints: Endpoints) -> Result<Self> {
         let http = Client::builder()
@@ -62,11 +79,24 @@ impl Catbox {
         format!("{}/{file}", self.endpoints.files)
     }
 
-    /// Uploads a file from disk without loading it into memory.
-    pub fn upload_path(&self, path: &Path, upload_name: &str) -> Result<FileName> {
+    /// Uploads a file from disk without loading it into memory. `progress` is
+    /// told how much of it has been sent, from 0 to 1.
+    pub fn upload_path(
+        &self,
+        path: &Path,
+        upload_name: &str,
+        progress: impl Fn(f32) + Send + 'static,
+    ) -> Result<FileName> {
         let file = std::fs::File::open(path).map_err(|e| Error::file(path, e))?;
         let size = file.metadata().map_err(|e| Error::file(path, e))?.len();
-        self.upload(Part::reader_with_length(file, size), size, upload_name)
+        let watched = Watched {
+            file,
+            read: 0,
+            size,
+            progress,
+        };
+        let part = Part::reader_with_length(watched, size);
+        self.upload(part, size, upload_name)
     }
 
     pub fn upload_bytes(&self, bytes: Vec<u8>, upload_name: &str) -> Result<FileName> {

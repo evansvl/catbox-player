@@ -8,8 +8,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 /// The number of the player's entry at discord.com/developers. It is public.
-/// Without one Discord does not take part.
-const APPLICATION: &str = "";
+const APPLICATION: &str = "1520529131211849921";
 
 /// How soon to look for Discord again, which may be started later.
 const RETRY: Duration = Duration::from_secs(20);

@@ -53,6 +53,50 @@ pub(crate) fn read_tags(path: &Path) -> Result<Tags> {
     Ok(tags)
 }
 
+/// What to write into a file that has come without tags.
+#[derive(Clone, Debug, Default)]
+pub struct NewTags {
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    /// A JPEG.
+    pub cover: Option<Vec<u8>>,
+}
+
+/// Adds tags to a file, in place of those it has of the same kind.
+pub fn write_tags(path: &Path, new: &NewTags) -> Result<()> {
+    let wrong = |message: String| Error::Tags {
+        path: path.into(),
+        message,
+    };
+    let mut file = lofty::read_from_path(path).map_err(|e| wrong(e.to_string()))?;
+    if file.primary_tag().is_none() {
+        file.insert_tag(lofty::tag::Tag::new(file.primary_tag_type()));
+    }
+    let Some(tag) = file.primary_tag_mut() else {
+        return Ok(());
+    };
+    for (key, text) in [
+        (ItemKey::TrackTitle, &new.title),
+        (ItemKey::TrackArtist, &new.artist),
+        (ItemKey::AlbumTitle, &new.album),
+    ] {
+        if !text.is_empty() {
+            tag.insert_text(key, text.clone());
+        }
+    }
+    if let Some(cover) = &new.cover {
+        let picture = lofty::picture::Picture::unchecked(cover.clone())
+            .pic_type(lofty::picture::PictureType::CoverFront)
+            .mime_type(lofty::picture::MimeType::Jpeg)
+            .build();
+        tag.remove_picture_type(lofty::picture::PictureType::CoverFront);
+        tag.push_picture(picture);
+    }
+    tag.save_to_path(path, lofty::config::WriteOptions::default())
+        .map_err(|e| wrong(e.to_string()))
+}
+
 /// What an audio file carries besides sound.
 #[derive(Debug, Default)]
 pub struct Embedded {

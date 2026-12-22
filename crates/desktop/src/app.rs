@@ -2,7 +2,9 @@
 //! interface thread.
 
 mod extras;
+mod importing;
 mod listening;
+mod menus;
 mod selection;
 mod tabs;
 mod tiles;
@@ -29,6 +31,7 @@ use slint::{
 };
 use souvlaki::{MediaControlEvent, SeekDirection};
 
+use self::importing::Importing;
 use self::listening::Listening;
 use self::tiles::{CoverJob, Group, Tile};
 use crate::discord::{self, Discord, Playing};
@@ -37,7 +40,9 @@ use crate::looks::{self, Frame, Look, Looks};
 use crate::media_keys::MediaKeys;
 use crate::playback::{Change, Playback};
 use crate::queue::{Queue, Repeat};
-use crate::style::{self, Accent, Action, AlbumTitles, Blur, Shortcut, Style, Wallpaper};
+use crate::style::{
+    self, Accent, Action, AlbumTitles, Blur, MiniBackground, Shortcut, Style, Wallpaper,
+};
 use crate::update::Release;
 use crate::windows::Windows;
 use crate::worker::{self, Job, Update};
@@ -139,6 +144,7 @@ pub struct App {
     dropped: RefCell<Vec<PathBuf>>,
     drop_soon: Timer,
     release: RefCell<Option<Release>>,
+    menu: RefCell<menus::Open>,
     /// Files behind the rows on screen; album titles have none.
     rows: RefCell<Vec<Option<FileName>>>,
     /// Queue positions behind the rows, while the queue is on screen.
@@ -154,6 +160,9 @@ pub struct App {
     /// The track lyrics are being searched for, and what was found.
     lyrics_for: RefCell<Option<Track>>,
     found: RefCell<Vec<Found>>,
+    importing: RefCell<Importing>,
+    /// For yt-dlp, unless the computer has its own.
+    tools: PathBuf,
     looks: Looks,
     /// Looks behind the list in the editor.
     look_list: RefCell<Vec<Look>>,
@@ -216,6 +225,7 @@ pub fn run(dir: &Path, endpoints: Endpoints, hidden: bool) -> Result<()> {
         dropped: RefCell::default(),
         drop_soon: Timer::default(),
         release: RefCell::default(),
+        menu: RefCell::default(),
         library: RefCell::new(Library::open(&dir.join("library.db"))?),
         playback: RefCell::new(Playback::new(|event| post(move |app| app.on_event(event)))),
         media_keys: RefCell::default(),
@@ -230,6 +240,8 @@ pub fn run(dir: &Path, endpoints: Endpoints, hidden: bool) -> Result<()> {
         lyric_times: RefCell::default(),
         lyrics_for: RefCell::default(),
         found: RefCell::default(),
+        importing: RefCell::default(),
+        tools: dir.join("tools"),
         looks: Looks::new(dir),
         look_list: RefCell::default(),
         style: RefCell::default(),
@@ -280,6 +292,7 @@ pub fn run(dir: &Path, endpoints: Endpoints, hidden: bool) -> Result<()> {
     });
     // Without a window the player goes on in the tray.
     slint::run_event_loop_until_quit()?;
+    app.end_import();
     APP.set(None);
     Ok(())
 }
@@ -460,7 +473,13 @@ impl App {
         on!(self.tray, on_previous, |app| app.act(Action::Previous));
         let mini = &self.windows.mini;
         on!(mini, on_expand, |app| app.show_player());
-        on!(mini, on_close_player, |app| app.close());
+        on!(mini, on_close_player, |app| {
+            if app.ui.window().is_visible() {
+                app.try_mini();
+            } else {
+                app.close();
+            }
+        });
         on!(mini, on_toggle, |app| app.act(Action::PlayPause));
         on!(mini, on_next, |app| app.act(Action::Next));
         on!(mini, on_previous, |app| app.act(Action::Previous));
@@ -499,6 +518,7 @@ impl App {
                 app.replace_look(&text);
             }
         });
+        on!(looks, on_try_mini, |app| app.try_mini());
         on!(looks, on_import, |_app| {
             std::thread::spawn(|| {
                 let dialog = rfd::FileDialog::new().add_filter("Look", &["conf", "txt"]);
@@ -591,6 +611,7 @@ impl App {
             let liked = library.is_liked(&file)?;
             library.set_liked(&file, !liked)
         }));
+        self.connect_menu();
         on!(on_hide_tab, |app, id, selected| app.hide_tab(&id, selected));
         on!(on_restore_tab, |app, id| app.restore_tab(&id));
         on!(on_move_tab, |app, id, before| {
@@ -623,6 +644,8 @@ impl App {
             .pick_files()));
         on!(on_add_folder, |app| app
             .choose(rfd::FileDialog::pick_folders));
+        on!(on_import_music, |app| app.open_import());
+        self.connect_import();
         on!(on_sync, |app| app.sync_now());
         on!(on_create_library, |app, hash| {
             app.ui.set_busy(true);
@@ -796,6 +819,7 @@ impl App {
             != (style.album_titles == AlbumTitles::None);
         *self.style.borrow_mut() = style;
         self.color_from_cover();
+        self.show_backdrop();
         if regroup {
             self.reload();
         }
@@ -993,6 +1017,19 @@ impl App {
         self.windows.hide();
         self.windows.open_mini(place, self.ui.window());
         let _ = self.ui.hide();
+        self.show_backdrop();
+    }
+
+    /// Beside the big player, to see what its look is like.
+    fn try_mini(&self) {
+        if self.windows.mini.window().is_visible() {
+            self.save_mini();
+            self.windows.mini.invoke_leave();
+            return;
+        }
+        let place = self.library.borrow().setting("mini").ok().flatten();
+        self.windows.open_mini(place, self.ui.window());
+        self.show_backdrop();
     }
 
     fn save_mini(&self) {
@@ -1231,18 +1268,25 @@ impl App {
                 self.measure_missing();
             }
             Update::NeedsSync => self.sync_later(),
+            Update::Imported => self.on_imported(),
             Update::Shared(url) => {
                 self.ui.invoke_copy(url.into());
                 self.ui.set_notice("Link to the playlist copied".into());
+            }
+            Update::Progress(done) => {
+                self.ui.set_task_progress(done);
+                self.windows.import.set_progress(done);
             }
             Update::Status(text) => {
                 // Work reports end without an ellipsis when done.
                 self.ui.set_busy(text.ends_with('…'));
                 self.show_status(&text, false);
+                self.follow_import(&text, false);
             }
             Update::Failed(text) => {
                 self.ui.set_busy(false);
                 self.show_status(&text, true);
+                self.follow_import(&text, true);
             }
         }
     }
@@ -1257,6 +1301,8 @@ impl App {
     }
 
     fn show_status(&self, text: &str, is_error: bool) {
+        self.ui.set_task_progress(-1.0);
+        self.windows.import.set_progress(-1.0);
         self.ui.set_status(text.into());
         self.ui.set_status_is_error(is_error);
     }
@@ -1457,6 +1503,8 @@ impl App {
         let artist = track.as_ref().and_then(|t| t.artist.as_deref());
         let artist = artist.unwrap_or_default();
         self.windows.mini.set_song(title.into());
+        let file = track.as_ref().map(|t| t.file.to_string());
+        self.windows.mini.set_file(file.unwrap_or_default().into());
         self.windows.mini.set_artist(artist.into());
         self.tray.set_now(match artist {
             "" => title.into(),
@@ -1479,6 +1527,7 @@ impl App {
         let now = self.playback.borrow().position() + LYRICS_LEAD;
         let sung = self.lyric_times.borrow().partition_point(|t| *t <= now);
         self.ui.set_lyrics_line(sung as i32 - 1);
+        self.windows.mini.set_line_number(sung as i32 - 1);
         let line = sung.checked_sub(1);
         let line = line.and_then(|i| self.ui.get_lyrics().row_data(i));
         self.windows
@@ -1497,6 +1546,7 @@ impl App {
         let lines = lyrics::parse(text.as_deref().unwrap_or_default());
         let times: Vec<Duration> = lines.iter().filter_map(|l| l.time).collect();
         self.ui.set_lyrics_synced(!times.is_empty());
+        self.windows.mini.set_synced(!times.is_empty());
         *self.lyric_times.borrow_mut() = times;
         let lines: Vec<_> = lines
             .into_iter()
@@ -1507,7 +1557,9 @@ impl App {
         if !lines.is_empty() {
             self.ui.set_lyrics_status(Default::default());
         }
-        self.ui.set_lyrics(ModelRc::new(VecModel::from(lines)));
+        let lines = ModelRc::new(VecModel::from(lines));
+        self.windows.mini.set_lyrics(lines.clone());
+        self.ui.set_lyrics(lines);
         self.show_progress();
     }
 

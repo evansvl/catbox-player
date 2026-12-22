@@ -550,3 +550,20 @@ fn a_shared_playlist_follows_changes_and_can_be_taken_back() {
     assert_eq!(device.library.playlists().unwrap()[0].shared, None);
     assert_eq!(server.state().files.len(), 2, "tracks stay");
 }
+
+#[test]
+fn an_upload_tells_how_far_it_is() {
+    let fake = FakeCatbox::start(HASH);
+    let mut device = Device::new(&fake);
+    let path = device.dir.path().join("long.wav");
+    std::fs::write(&path, wav(7)).unwrap();
+    let (sender, told) = std::sync::mpsc::channel();
+    let progress = move |done| sender.send(done).unwrap();
+    device
+        .library
+        .upload_watched(&path, &device.catbox, progress)
+        .unwrap();
+    let told: Vec<f32> = told.iter().collect();
+    assert!(told.is_sorted());
+    assert_eq!(told.last(), Some(&1.0));
+}

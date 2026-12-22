@@ -50,6 +50,8 @@ export global Theme {
 
     in property <length> gap;
     in property <length> rounding;
+    // Of buttons and fields. The windows are never quite square inside.
+    out property <length> control-rounding: clamp(rounding, 6px, 16px);
     in property <length> border-width;
     in property <length> row: 29px;
     in property <length> row-rounding;

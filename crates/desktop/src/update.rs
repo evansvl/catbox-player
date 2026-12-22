@@ -87,21 +87,38 @@ impl Release {
 
     pub fn download(&self, dir: &Path) -> Result<PathBuf> {
         let installer = self.installer.as_ref().context("there is no installer")?;
-        let response = client(Duration::from_secs(30 * 60))?
-            .get(&installer.url)
-            .send()?
-            .error_for_status()?;
-        let mut data = Vec::new();
-        response.take(MAX_SIZE).read_to_end(&mut data)?;
-        let hash: String = Sha256::digest(&data)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        ensure!(hash == installer.sha256, "the update arrived damaged");
+        let data = download(&installer.url, &installer.sha256)?;
         let path = dir.join(INSTALLER);
         std::fs::write(&path, data)?;
         Ok(path)
     }
+}
+
+/// A file from the latest release of another program.
+pub fn asset(latest: &str, name: &str) -> Result<Vec<u8>> {
+    let response = client(Duration::from_secs(20))?.get(latest).send()?;
+    let answer: Answer = serde_json::from_str(&response.error_for_status()?.text()?)?;
+    let asset = answer.assets.into_iter().find(|a| a.name == name);
+    let asset = asset.with_context(|| format!("{name} is not in the latest release"))?;
+    // One that cannot be checked is not run.
+    let digest = asset.digest.context("the file has no checksum")?;
+    let sha256 = digest.strip_prefix("sha256:").unwrap_or_default();
+    download(&asset.browser_download_url, &sha256.to_lowercase())
+}
+
+fn download(url: &str, sha256: &str) -> Result<Vec<u8>> {
+    let response = client(Duration::from_secs(30 * 60))?
+        .get(url)
+        .send()?
+        .error_for_status()?;
+    let mut data = Vec::new();
+    response.take(MAX_SIZE).read_to_end(&mut data)?;
+    let hash: String = Sha256::digest(&data)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    ensure!(hash == sha256, "the download arrived damaged");
+    Ok(data)
 }
 
 /// The installer leaves its uninstaller beside the program.

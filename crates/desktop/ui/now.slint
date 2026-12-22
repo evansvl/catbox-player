@@ -1,4 +1,4 @@
-import { Button } from "std-widgets.slint";
+import { Button } from "controls.slint";
 import { Icons, Theme } from "theme.slint";
 import { Card } from "widgets.slint";
 
@@ -16,7 +16,7 @@ export component LyricsView inherits Rectangle {
     in property <length> size: Theme.lyrics-size;
     // Between lines.
     in property <length> gap: 8px;
-    in property <bool> centered: true;
+    in property <TextHorizontalAlignment> align: center;
     callback seek(int);
 
     // Middle of the line being sung.
@@ -66,7 +66,7 @@ export component LyricsView inherits Rectangle {
                     font-weight: parent.active ? 600 : 400;
                     wrap: word-wrap;
                     vertical-alignment: center;
-                    horizontal-alignment: root.centered ? center : left;
+                    horizontal-alignment: root.align;
                 }
                 line-area := TouchArea {
                     enabled: root.synced;

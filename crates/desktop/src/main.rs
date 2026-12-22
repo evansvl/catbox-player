@@ -3,6 +3,7 @@
 mod app;
 mod autostart;
 mod discord;
+mod fetch;
 mod leveling;
 mod looks;
 mod media_keys;

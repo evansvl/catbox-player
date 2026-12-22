@@ -1,4 +1,4 @@
-import { Button, ScrollView, TextEdit } from "std-widgets.slint";
+import { Button, ScrollView, TextEdit } from "controls.slint";
 import { Fill, Theme } from "theme.slint";
 import { Bar, Choice } from "widgets.slint";
 
@@ -25,6 +25,8 @@ export component LooksPanel inherits Rectangle {
     callback choose(int);
     callback import();
     callback save();
+    // Shows or hides the mini player, to see its look.
+    callback try-mini();
 
     // Looks to choose from stand in rows, so that all of them are seen.
     property <length> space: 6px;
@@ -124,9 +126,8 @@ export component LooksPanel inherits Rectangle {
         editor := TextEdit {
             vertical-stretch: 1;
             text <=> root.text;
-            wrap: no-wrap;
             font-size: 13px;
-            accessible-label: "The look as text";
+            label: "The look as text";
             edited(text) => { root.edited(text); }
         }
         if root.problems != "": Text {
@@ -146,6 +147,7 @@ export component LooksPanel inherits Rectangle {
             }
             Button { text: "Open file…"; clicked => { root.import(); } }
             Button { text: "Save as…"; clicked => { root.save(); } }
+            Button { text: "Mini player"; clicked => { root.try-mini(); } }
         }
     }
 }

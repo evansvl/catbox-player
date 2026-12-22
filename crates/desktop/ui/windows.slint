@@ -1,6 +1,7 @@
-import { AboutSlint, Button, ListView, Palette } from "std-widgets.slint";
+import { AboutSlint, Palette } from "std-widgets.slint";
+import { Button, ListView } from "controls.slint";
 import { Icons, Theme } from "theme.slint";
-import { Choice, Field, IconButton, Toggle } from "widgets.slint";
+import { Choice, Field, IconButton, Progress, Toggle } from "widgets.slint";
 import { LookRow, LooksPanel } from "looks.slint";
 import { SoundSettings } from "sound.slint";
 
@@ -113,6 +114,7 @@ export component LooksWindow inherits ToolWindow {
     callback edited <=> panel.edited;
     callback choose <=> panel.choose;
     callback import <=> panel.import;
+    callback try-mini <=> panel.try-mini;
     callback save <=> panel.save;
     forward-focus: panel;
     panel := LooksPanel { vertical-stretch: 1; }
@@ -441,6 +443,200 @@ export component StatsWindow inherits ToolWindow {
             spacing: 18px;
             StatList { title: "Most played tracks"; rows: root.top-tracks; }
             StatList { title: "Most played artists"; rows: root.top-artists; }
+        }
+    }
+}
+
+export struct ImportRow {
+    title: string,
+    details: string,
+    duration: string,
+    chosen: bool,
+}
+
+export component ImportWindow inherits ToolWindow {
+    title: "Import music";
+    callback leave <=> self.dismiss;
+    min-width: 460px;
+    min-height: 360px;
+    in-out property <string> query <=> field.text;
+    in-out property <bool> soundcloud;
+    in property <bool> has-program;
+    in property <[ImportRow]> found;
+    in property <int> chosen;
+    // Of the album or playlist that was found.
+    in property <string> list-name;
+    in-out property <bool> as-playlist;
+    in property <string> status;
+    in property <bool> status-is-error;
+    // Of the current track, or less than 0.
+    in property <float> progress: -1;
+    // Looking for something.
+    in property <bool> busy;
+    in property <bool> importing;
+    callback find();
+    callback toggle(int);
+    callback toggle-all();
+    callback start();
+    callback stop();
+    callback get-program();
+    forward-focus: field;
+
+    HorizontalLayout {
+        spacing: 8px;
+        field := Field {
+            icon: Icons.search;
+            placeholder-text: "Link, or title and artist";
+            clearable: true;
+            horizontal-stretch: 1;
+            accepted => { root.find(); }
+        }
+        Button {
+            text: "Find";
+            primary: true;
+            enabled: root.has-program && !root.busy && root.query != "";
+            clicked => { root.find(); }
+        }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        Text { text: "Search words on"; color: Theme.dim; vertical-alignment: center; horizontal-stretch: 0; }
+        Choice { text: "YouTube"; selected: !root.soundcloud; clicked => { root.soundcloud = false; } }
+        Choice { text: "SoundCloud"; selected: root.soundcloud; clicked => { root.soundcloud = true; } }
+    }
+    Rectangle {
+        vertical-stretch: 1;
+        if !root.has-program: VerticalLayout {
+            alignment: center;
+            spacing: 14px;
+            Text {
+                text: "Music is found and downloaded by yt-dlp, a free program of its own.\nIt is not on this computer yet.";
+                color: Theme.text;
+                wrap: word-wrap;
+                horizontal-alignment: center;
+            }
+            HorizontalLayout {
+                alignment: center;
+                Button { text: "Download yt-dlp"; primary: true; enabled: !root.busy; clicked => { root.get-program(); } }
+            }
+            Text {
+                text: "From its page on GitHub, 25 to 45 MB";
+                color: Theme.faint;
+                font-size: 11px;
+                horizontal-alignment: center;
+            }
+        }
+        if root.has-program && root.found.length == 0 && !root.busy && !root.status-is-error: Text {
+            width: 100%;
+            text: "Paste a link to a track, an album or a playlist from YouTube, SoundCloud, Bandcamp, Mixcloud and many other sites, or type what to search for.";
+            color: Theme.dim;
+            wrap: word-wrap;
+            horizontal-alignment: center;
+        }
+        ListView {
+            for item[i] in root.found: Rectangle {
+                height: 44px;
+                border-radius: 6px;
+                background: area.has-hover ? Theme.raised : transparent;
+                accessible-role: checkbox;
+                accessible-label: item.title + ", " + item.details;
+                accessible-checkable: true;
+                accessible-checked: item.chosen;
+                accessible-action-default => { root.toggle(i); }
+                area := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.toggle(i); }
+                }
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 14px;
+                    spacing: 12px;
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 18px;
+                            height: 18px;
+                            border-radius: 5px;
+                            border-width: item.chosen ? 0px : 1px;
+                            border-color: Theme.faint;
+                            background: item.chosen ? Theme.accent : transparent;
+                            if item.chosen: Path {
+                                width: 11px;
+                                height: 11px;
+                                viewbox-width: 24;
+                                viewbox-height: 24;
+                                commands: "M2 12.5 L5 9.5 L9.5 14 L19 4.5 L22 7.5 L9.5 20 Z";
+                                fill: Theme.popup;
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        Text { text: item.title; color: Theme.text; overflow: elide; }
+                        if item.details != "": Text { text: item.details; color: Theme.dim; font-size: 11px; overflow: elide; }
+                    }
+                    Text { text: item.duration; color: Theme.dim; vertical-alignment: center; }
+                }
+            }
+        }
+    }
+    if root.list-name != "": HorizontalLayout {
+        spacing: 12px;
+        Text {
+            text: "Put them in the playlist “" + root.list-name + "”";
+            color: Theme.text;
+            overflow: elide;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        VerticalLayout {
+            alignment: center;
+            Toggle {
+                height: 20px;
+                label: "Put them in a playlist";
+                on: root.as-playlist;
+                toggled => { root.as-playlist = !root.as-playlist; }
+            }
+        }
+    }
+    if root.status != "": HorizontalLayout {
+        spacing: 12px;
+        Text {
+            text: root.status;
+            color: root.status-is-error ? Theme.error : Theme.dim;
+            wrap: root.importing ? no-wrap : word-wrap;
+            overflow: root.importing ? elide : clip;
+            horizontal-stretch: 1;
+        }
+        if root.importing && root.progress >= 0: Progress { value: root.progress; }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        Text {
+            text: "Import what you may copy: files go to your catbox, open to anyone with their link.";
+            color: Theme.faint;
+            font-size: 11px;
+            wrap: word-wrap;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        // Sites change, and an old version stops working with them.
+        if root.has-program && root.status-is-error && !root.importing: Button {
+            text: "Update yt-dlp";
+            enabled: !root.busy;
+            clicked => { root.get-program(); }
+        }
+        if root.found.length > 1 && !root.importing: Button {
+            text: root.chosen == root.found.length ? "Choose none" : "Choose all";
+            clicked => { root.toggle-all(); }
+        }
+        if root.importing: Button { text: "Stop"; clicked => { root.stop(); } }
+        if !root.importing: Button {
+            text: root.chosen > 0 ? "Import " + root.chosen : "Import";
+            primary: true;
+            enabled: root.chosen > 0 && !root.busy;
+            clicked => { root.start(); }
         }
     }
 }

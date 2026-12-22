@@ -57,6 +57,72 @@ pub enum AlbumTitles {
     None,
 }
 
+/// Where the mini player shows the lyrics.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MiniLyrics {
+    /// Under the title, in place of the artist.
+    Title,
+    /// In a part of their own.
+    Below,
+    None,
+}
+
+/// How the next line comes in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Effect {
+    None,
+    Fade,
+    Rise,
+    Wipe,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Align {
+    Left,
+    Center,
+    Right,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Side {
+    /// Left for the cover, top for the progress.
+    Start,
+    End,
+    None,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MiniButtons {
+    Always,
+    Hover,
+    None,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum MiniBackground {
+    /// The one of the other small windows.
+    Auto,
+    Cover,
+    Fill(Fill),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mini {
+    pub width: f32,
+    /// Without the lyrics below.
+    pub height: f32,
+    pub lyrics: MiniLyrics,
+    pub lyrics_lines: u8,
+    pub lyrics_size: f32,
+    pub lyrics_align: Align,
+    pub lyrics_effect: Effect,
+    pub cover: Side,
+    pub buttons: MiniButtons,
+    pub progress: Side,
+    pub background: MiniBackground,
+    pub on_top: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
     PlayPause,
@@ -217,6 +283,8 @@ pub struct Style {
     pub fade: f32,
     pub lyrics_scroll: f32,
 
+    pub mini: Mini,
+
     pub keys: HashMap<Shortcut, Action>,
 }
 
@@ -261,6 +329,20 @@ impl Default for Style {
             album_titles: AlbumTitles::Right,
             fade: 120.0,
             lyrics_scroll: 250.0,
+            mini: Mini {
+                width: 380.0,
+                height: 84.0,
+                lyrics: MiniLyrics::Title,
+                lyrics_lines: 1,
+                lyrics_size: 15.0,
+                lyrics_align: Align::Center,
+                lyrics_effect: Effect::Rise,
+                cover: Side::Start,
+                buttons: MiniButtons::Always,
+                progress: Side::End,
+                background: MiniBackground::Auto,
+                on_top: true,
+            },
             keys: HashMap::new(),
         };
         for line in DEFAULT_KEYS.lines().filter(|l| !l.is_empty()) {
@@ -453,6 +535,7 @@ impl Style {
             }
             ("animation", "fade") => self.fade = number(value, 0.0..=2000.0)?,
             ("animation", "lyrics-scroll") => self.lyrics_scroll = number(value, 0.0..=2000.0)?,
+            ("mini", _) => self.mini.set(name, value)?,
             ("" | "keys", "bind") => {
                 let (shortcut, action) = bind(value)?;
                 self.keys.insert(shortcut, action);
@@ -465,6 +548,88 @@ impl Style {
             }
             ("", _) => return Err(format!("unknown setting \"{name}\" outside of sections")),
             _ => return Err(format!("unknown setting \"{name}\" in \"{section}\"")),
+        }
+        Ok(())
+    }
+}
+
+impl Mini {
+    fn set(&mut self, name: &str, value: &str) -> Result<(), String> {
+        match name {
+            "width" => self.width = number(value, 280.0..=900.0)?,
+            "height" => self.height = number(value, 84.0..=160.0)?,
+            "lyrics" => {
+                self.lyrics = one_of(
+                    value,
+                    &[
+                        ("title", MiniLyrics::Title),
+                        ("below", MiniLyrics::Below),
+                        ("none", MiniLyrics::None),
+                    ],
+                )?
+            }
+            "lyrics-lines" => self.lyrics_lines = number(value, 1.0..=7.0)? as u8,
+            "lyrics-size" => self.lyrics_size = number(value, 10.0..=36.0)?,
+            "lyrics-align" => {
+                self.lyrics_align = one_of(
+                    value,
+                    &[
+                        ("left", Align::Left),
+                        ("center", Align::Center),
+                        ("right", Align::Right),
+                    ],
+                )?
+            }
+            "lyrics-effect" => {
+                self.lyrics_effect = one_of(
+                    value,
+                    &[
+                        ("none", Effect::None),
+                        ("fade", Effect::Fade),
+                        ("rise", Effect::Rise),
+                        ("wipe", Effect::Wipe),
+                    ],
+                )?
+            }
+            "cover" => {
+                self.cover = one_of(
+                    value,
+                    &[
+                        ("left", Side::Start),
+                        ("right", Side::End),
+                        ("none", Side::None),
+                    ],
+                )?
+            }
+            "buttons" => {
+                self.buttons = one_of(
+                    value,
+                    &[
+                        ("always", MiniButtons::Always),
+                        ("hover", MiniButtons::Hover),
+                        ("none", MiniButtons::None),
+                    ],
+                )?
+            }
+            "progress" => {
+                self.progress = one_of(
+                    value,
+                    &[
+                        ("top", Side::Start),
+                        ("bottom", Side::End),
+                        ("none", Side::None),
+                    ],
+                )?
+            }
+            "background" => {
+                self.background = match value {
+                    "auto" => MiniBackground::Auto,
+                    "cover" => MiniBackground::Cover,
+                    _ => MiniBackground::Fill(fill(value)?),
+                }
+            }
+            "on-top" => self.on_top = one_of(value, &[("yes", true), ("no", false)])?,
+            _ => return Err(format!("unknown setting \"{name}\" in \"mini\"")),
         }
         Ok(())
     }
@@ -772,6 +937,27 @@ mod tests {
         }
         let clear = "colors {\n background = #00000080\n}\nwindow {\n blur = mica\n}";
         assert_eq!(opacity(clear), 1.0);
+    }
+
+    #[test]
+    fn the_mini_player_has_settings_of_its_own() {
+        let (style, problems) = Style::parse(
+            "mini {\n lyrics = below\n lyrics-lines = 3\n background = #111 #222 90deg\n\
+             on-top = no\n height = 20\n speed = 1\n}\n",
+        );
+        assert_eq!(style.mini.lyrics, MiniLyrics::Below);
+        assert_eq!((style.mini.lyrics_lines, style.mini.on_top), (3, false));
+        assert!(matches!(style.mini.background, MiniBackground::Fill(f) if f.colors.len() == 2));
+        assert_eq!(style.mini.height, 84.0);
+        assert_eq!(problems.len(), 2);
+    }
+
+    /// The usual look is where people find out what there is.
+    #[test]
+    fn the_usual_look_lists_the_defaults() {
+        let (style, problems) = Style::parse(include_str!("../looks/Gold.conf"));
+        assert_eq!(problems, [""; 0]);
+        assert_eq!(style, Style::default());
     }
 
     #[test]

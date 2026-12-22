@@ -6,8 +6,11 @@ use std::{fs, io};
 use image::RgbaImage;
 use slint::{Color, ComponentHandle, Global, Rgba8Pixel, SharedPixelBuffer, Window};
 
-use crate::style::{self, Accent, AlbumTitles, Blur, Corners, MAX_LENGTH, Rgba, Style};
-use crate::{Fill, LookRow, Theme};
+use crate::style::{
+    self, Accent, AlbumTitles, Align, Blur, Corners, Effect, MAX_LENGTH, Mini, MiniBackground,
+    MiniButtons, MiniLyrics, Rgba, Side, Style,
+};
+use crate::{Fill, LineEffect, LookRow, MiniLook, MiniSide, MiniWords, Theme};
 
 const BUILT_IN: [(&str, &str); 14] = [
     ("Gold", include_str!("../looks/Gold.conf")),
@@ -188,7 +191,51 @@ where
     theme.set_lyrics_scroll(style.lyrics_scroll as i64);
 }
 
-/// Menus of text fields are drawn by Windows, light unless the program asks
+pub fn mini_look(mini: &Mini) -> MiniLook {
+    let side = |side| match side {
+        Side::Start => MiniSide::Start,
+        Side::End => MiniSide::End,
+        Side::None => MiniSide::None,
+    };
+    let none = style::Fill {
+        colors: vec![Rgba(0, 0, 0, 0)],
+        degrees: 0.0,
+    };
+    MiniLook {
+        height: mini.height,
+        lyrics: match mini.lyrics {
+            MiniLyrics::Title => MiniWords::Title,
+            MiniLyrics::Below => MiniWords::Below,
+            MiniLyrics::None => MiniWords::None,
+        },
+        lines: mini.lyrics_lines.into(),
+        size: mini.lyrics_size,
+        align: match mini.lyrics_align {
+            Align::Left => 0,
+            Align::Center => 1,
+            Align::Right => 2,
+        },
+        effect: match mini.lyrics_effect {
+            Effect::None => LineEffect::None,
+            Effect::Fade => LineEffect::Fade,
+            Effect::Rise => LineEffect::Rise,
+            Effect::Wipe => LineEffect::Wipe,
+        },
+        cover: side(mini.cover),
+        buttons: mini.buttons != MiniButtons::None,
+        buttons_on_hover: mini.buttons == MiniButtons::Hover,
+        progress: side(mini.progress),
+        plain: mini.background == MiniBackground::Auto,
+        over_cover: mini.background == MiniBackground::Cover,
+        background: fill(match &mini.background {
+            MiniBackground::Fill(given) => given,
+            _ => &none,
+        }),
+        on_top: mini.on_top,
+    }
+}
+
+/// The menu of the tray icon is drawn by Windows, light unless the program asks
 /// otherwise. There is no documented way to ask, but Explorer and many others
 /// rely on this one.
 /// Where it is missing, menus stay light.

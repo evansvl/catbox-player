@@ -1,4 +1,5 @@
 import { Icons, Theme } from "theme.slint";
+import { TextMenu } from "controls.slint";
 
 // An area of the window, with the border and corners of the look.
 export component Card inherits Rectangle {
@@ -65,7 +66,7 @@ export component Field inherits Rectangle {
     min-width: 120px;
     horizontal-stretch: 1;
     height: 34px;
-    border-radius: min(Theme.rounding, self.height / 2);
+    border-radius: Theme.control-rounding;
     border-width: 1px;
     border-color: input.has-focus ? Theme.accent : Theme.line;
     background: Theme.raised.transparentize(input.has-focus ? 0.2 : 0.5);
@@ -99,14 +100,13 @@ export component Field inherits Rectangle {
                 fill: input.has-focus ? Theme.accent : Theme.dim;
             }
         }
-        area := ContextMenuArea {
+        TextMenu {
             horizontal-stretch: 1;
-            Menu {
-                MenuItem { title: "Cut"; activated => { input.cut(); } }
-                MenuItem { title: "Copy"; activated => { input.copy(); } }
-                MenuItem { title: "Paste"; activated => { input.paste(); } }
-                MenuItem { title: "Select all"; activated => { input.select-all(); } }
-            }
+            opening => { input.focus(); }
+            cut => { input.cut(); }
+            copy => { input.copy(); }
+            paste => { input.paste(); }
+            select-all => { input.select-all(); }
             Rectangle {
                 clip: true;
                 Text {
@@ -415,7 +415,7 @@ export component Choice {
     accessible-checked: selected;
     accessible-action-default => { area.clicked(); }
     Rectangle {
-        border-radius: 6px;
+        border-radius: Theme.control-rounding;
         background: root.selected ? Theme.accent : area.has-hover ? Theme.line : Theme.raised;
         animate background { duration: Theme.fade; }
     }
@@ -452,4 +452,41 @@ export component Toggle {
         }
     }
     TouchArea { mouse-cursor: pointer; clicked => { root.toggled(); } }
+}
+
+// How far along something is. Not seen while that is not known.
+export component Progress {
+    // From 0 to 1, or less for unknown.
+    in property <float> value: -1;
+    width: 130px;
+    visible: value >= 0;
+    accessible-role: progress-indicator;
+    accessible-label: "Progress";
+    accessible-value: round(max(0, value) * 100) + "%";
+    HorizontalLayout {
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Rectangle {
+                height: 4px;
+                border-radius: 2px;
+                background: Theme.raised;
+                Rectangle {
+                    x: 0;
+                    width: parent.width * clamp(root.value, 0, 1);
+                    border-radius: 2px;
+                    background: Theme.accent;
+                }
+            }
+        }
+        Text {
+            width: 32px;
+            text: round(max(0, root.value) * 100) + "%";
+            color: Theme.dim;
+            font-size: 11px;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+    }
 }

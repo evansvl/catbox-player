@@ -1,0 +1,338 @@
+import { Icons, Theme } from "theme.slint";
+
+// Buttons, lists and the like, drawn by the player so that they follow the look.
+
+// Choices in the player's menu window, for whatever asks for them.
+export global Popups {
+    // Titles, the one that is on or -1, and a place in the window.
+    callback show([string], int, length, length);
+    // Tells who asked last, and gets the answer.
+    in-out property <int> asked;
+    in-out property <int> answered: -1;
+    in-out property <int> answer;
+    public function ask(titles: [string], checked: int, x: length, y: length) -> int {
+        asked += 1;
+        show(titles, checked, x, y);
+        return asked;
+    }
+}
+
+export component Button {
+    in property <string> text;
+    in property <bool> enabled: true;
+    // What the dialog is for.
+    in property <bool> primary;
+    // For what cannot be undone.
+    in property <bool> danger;
+    callback clicked();
+    property <bool> filled: primary || danger;
+    property <color> fill: danger ? Theme.error : Theme.accent;
+    height: 32px;
+    min-width: max(72px, words.preferred-width + 28px);
+    preferred-width: self.min-width;
+    horizontal-stretch: 0;
+    opacity: enabled ? 1 : 0.45;
+    accessible-role: button;
+    accessible-label: text;
+    accessible-enabled: enabled;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+
+    Rectangle {
+        border-radius: Theme.control-rounding;
+        border-width: 1px;
+        border-color: keys.has-focus ? Theme.text : root.filled ? transparent : Theme.line;
+        background: root.filled ? root.fill.transparentize(area.pressed ? 0.3 : area.has-hover ? 0.15 : 0)
+            : area.pressed ? Theme.line : area.has-hover ? Theme.raised : Theme.raised.transparentize(0.5);
+        animate background { duration: Theme.fade; }
+    }
+    words := Text {
+        text: root.text;
+        color: root.filled ? Theme.popup : Theme.text;
+        font-weight: root.filled ? 600 : 400;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    keys := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == Key.Space) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    area := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component ScrollBar {
+    in property <bool> horizontal;
+    // The size of what is seen, and how much there is beyond it.
+    in property <length> page;
+    in property <length> beyond;
+    // Where the content is: 0 at the start, negative further on.
+    in-out property <length> value;
+    property <length> along: horizontal ? root.width : root.height;
+    property <length> room: along - 8px;
+    property <length> thumb: clamp(room * (page / max(page + beyond, 1px)), min(28px, room), room);
+    property <length> start: 4px + (beyond > 0px ? (room - thumb) * clamp(-value / beyond, 0, 1) : 0px);
+    property <length> pointer: horizontal ? area.mouse-x : area.mouse-y;
+    property <length> thickness: area.has-hover || area.pressed ? 6px : 3px;
+    animate thickness { duration: Theme.fade; }
+    // Where the thumb is held.
+    property <length> hold;
+    function follow() {
+        if (room > thumb) {
+            value = -clamp((pointer - hold - 4px) / (room - thumb), 0, 1) * beyond;
+        }
+    }
+    visible: beyond > 0.5px;
+
+    Rectangle {
+        x: root.horizontal ? root.start : root.width - self.width - 3px;
+        y: root.horizontal ? root.height - self.height - 3px : root.start;
+        width: root.horizontal ? root.thumb : root.thickness;
+        height: root.horizontal ? root.thickness : root.thumb;
+        border-radius: root.thickness / 2;
+        background: area.pressed ? Theme.accent : area.has-hover ? Theme.dim : Theme.faint.transparentize(0.4);
+    }
+    area := TouchArea {
+        pointer-event(event) => {
+            if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
+                // Beside the thumb, it jumps to the pointer.
+                root.hold = root.pointer >= root.start && root.pointer <= root.start + root.thumb ? root.pointer - root.start : root.thumb / 2;
+                root.follow();
+            }
+        }
+        moved => { root.follow(); }
+        scroll-event(event) => {
+            root.value = clamp(root.value + (root.horizontal ? event.delta-x : event.delta-y), -root.beyond, 0px);
+            accept
+        }
+    }
+}
+
+export component ScrollView {
+    out property <length> visible-width <=> view.width;
+    out property <length> visible-height <=> view.height;
+    in-out property <length> content-width <=> view.content-width;
+    in-out property <length> content-height <=> view.content-height;
+    in-out property <length> content-x <=> view.content-x;
+    in-out property <length> content-y <=> view.content-y;
+    min-width: 50px;
+    min-height: 50px;
+    preferred-width: 100%;
+    preferred-height: 100%;
+    horizontal-stretch: 1;
+    vertical-stretch: 1;
+
+    view := Flickable {
+        width: root.width;
+        height: root.height;
+        // Dragging is left to what is inside.
+        mouse-drag-pan-enabled: false;
+        @children
+    }
+    ScrollBar {
+        x: root.width - self.width;
+        y: 0;
+        width: 12px;
+        height: root.height;
+        page: view.height;
+        beyond: view.content-height - view.height;
+        value <=> view.content-y;
+    }
+    ScrollBar {
+        horizontal: true;
+        x: 0;
+        y: root.height - self.height;
+        width: root.width - 12px;
+        height: 12px;
+        page: view.width;
+        beyond: view.content-width - view.width;
+        value <=> view.content-x;
+    }
+}
+
+// Slint knows it by this name, and makes only the rows in sight.
+export component ListView inherits ScrollView {
+    accessible-role: list;
+    @children
+}
+
+// The menu of a text field.
+export component TextMenu {
+    // The field should have the focus by then.
+    callback opening();
+    callback cut();
+    callback copy();
+    callback paste();
+    callback select-all();
+    property <int> ticket: -2;
+    property <int> answered: Popups.answered;
+    changed answered => {
+        if (root.answered == root.ticket) {
+            root.ticket = -2;
+            if (Popups.answer == 0) { root.cut(); }
+            if (Popups.answer == 1) { root.copy(); }
+            if (Popups.answer == 2) { root.paste(); }
+            if (Popups.answer == 3) { root.select-all(); }
+        }
+    }
+    TouchArea {
+        mouse-cursor: MouseCursor.text;
+        pointer-event(event) => {
+            if (event.button == PointerEventButton.right && event.kind == PointerEventKind.down) {
+                root.opening();
+                root.ticket = Popups.ask(["Cut", "Copy", "Paste", "Select all"], -1, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
+        @children
+    }
+}
+
+// Several lines of text to change.
+export component TextEdit inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <length> font-size: Theme.size;
+    in property <string> label;
+    callback edited(string);
+    public function select-all() { input.select-all(); }
+    public function copy() { input.copy(); }
+    forward-focus: input;
+    min-height: 60px;
+    border-radius: min(Theme.control-rounding, 12px);
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.accent : Theme.line;
+    background: Theme.raised.transparentize(input.has-focus ? 0.4 : 0.6);
+    animate border-color, background { duration: Theme.fade; }
+    accessible-role: text-input;
+    accessible-label: label;
+    accessible-value: text;
+    accessible-action-set-value(value) => {
+        input.text = value;
+        root.edited(value);
+    }
+
+    TextMenu {
+        x: 1px;
+        y: 1px;
+        width: root.width - 2px;
+        height: root.height - 2px;
+        opening => { input.focus(); }
+        cut => { input.cut(); }
+        copy => { input.copy(); }
+        paste => { input.paste(); }
+        select-all => { input.select-all(); }
+        view := ScrollView {
+            width: 100%;
+            height: 100%;
+            content-width: max(self.visible-width, input.preferred-width + 24px);
+            content-height: max(self.visible-height, input.preferred-height + 20px);
+            input := TextInput {
+                x: 11px;
+                y: 9px;
+                width: parent.width - 22px;
+                height: parent.height - 18px;
+                single-line: false;
+                wrap: no-wrap;
+                page-height: view.visible-height;
+                font-size: root.font-size;
+                color: Theme.text;
+                selection-background-color: Theme.accent.transparentize(0.6);
+                selection-foreground-color: Theme.text;
+                accessible-role: none;
+                // Keeps the cursor in view, with some room around it.
+                cursor-position-changed(at) => {
+                    if (at.x + view.content-x < 0px) {
+                        view.content-x = min(0px, -at.x);
+                    } else if (at.x + view.content-x > view.visible-width - 36px) {
+                        view.content-x = max(view.visible-width - view.content-width, view.visible-width - 36px - at.x);
+                    }
+                    if (at.y + view.content-y < 0px) {
+                        view.content-y = min(0px, -at.y);
+                    } else if (at.y + view.content-y > view.visible-height - 44px) {
+                        view.content-y = max(view.visible-height - view.content-height, view.visible-height - 44px - at.y);
+                    }
+                }
+                edited => { root.edited(self.text); }
+            }
+        }
+    }
+}
+
+// One of many, chosen from a menu.
+export component Picker {
+    in property <string> label;
+    in property <[string]> model;
+    in-out property <int> current-index;
+    callback selected(int);
+    property <int> ticket: -2;
+    property <int> answered: Popups.answered;
+    changed answered => {
+        if (root.answered == root.ticket) {
+            root.ticket = -2;
+            root.current-index = Popups.answer;
+            root.selected(root.current-index);
+        }
+    }
+    function open() {
+        ticket = Popups.ask(model, max(0, current-index), self.absolute-position.x, self.absolute-position.y + self.height + 4px);
+    }
+    height: 32px;
+    min-width: 100px;
+    accessible-role: combobox;
+    accessible-label: label;
+    accessible-value: words.text;
+    accessible-action-default => { root.open(); }
+
+    Rectangle {
+        border-radius: Theme.control-rounding;
+        border-width: 1px;
+        border-color: keys.has-focus ? Theme.text : Theme.line;
+        background: area.has-hover ? Theme.raised : Theme.raised.transparentize(0.5);
+        animate background { duration: Theme.fade; }
+    }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 10px;
+        spacing: 8px;
+        words := Text {
+            text: root.current-index >= 0 && root.current-index < root.model.length ? root.model[root.current-index] : "";
+            color: Theme.text;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        VerticalLayout {
+            alignment: center;
+            Path {
+                width: 11px;
+                height: 11px;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                commands: "M3.5 7 L12 15.5 L20.5 7 L22.5 9 L12 19.5 L1.5 9 Z";
+                fill: Theme.dim;
+            }
+        }
+    }
+    keys := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == Key.Space || event.text == Key.DownArrow) {
+                root.open();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.open(); }
+    }
+}

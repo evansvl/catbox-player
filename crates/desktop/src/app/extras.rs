@@ -73,20 +73,29 @@ impl App {
     }
 
     /// The cover, blurred, behind everything on the full screen.
+    fn wants_backdrop(&self) -> bool {
+        let mini = self.windows.mini.window().is_visible()
+            && self.style.borrow().mini.background == MiniBackground::Cover;
+        mini || self.ui.get_stage_shown()
+    }
+
     pub(super) fn show_backdrop(&self) {
-        if !self.ui.get_stage_shown() {
+        if !self.wants_backdrop() {
             return;
         }
         let Some(picture) = self.picture.borrow().clone() else {
             self.ui.set_backdrop(Image::default());
+            self.windows.mini.set_backdrop(Image::default());
             return;
         };
         let file = self.cover_of.borrow().clone();
         std::thread::spawn(move || {
             let pixels = looks::wallpaper(&picture, 40.0);
             post(move |app| {
-                if app.ui.get_stage_shown() && *app.cover_of.borrow() == file {
-                    app.ui.set_backdrop(Image::from_rgba8(pixels));
+                if app.wants_backdrop() && *app.cover_of.borrow() == file {
+                    let backdrop = Image::from_rgba8(pixels);
+                    app.windows.mini.set_backdrop(backdrop.clone());
+                    app.ui.set_backdrop(backdrop);
                 }
             });
         });

@@ -131,7 +131,7 @@ export component Stage inherits Rectangle {
         line: root.line;
         size: clamp(root.height / 26, 18px, 44px);
         gap: 20px;
-        centered: false;
+        align: TextHorizontalAlignment.left;
         seek(i) => { root.seek-line(i); }
     }
     IconButton {

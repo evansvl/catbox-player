@@ -1,15 +1,15 @@
-import { Button, ListView, Palette } from "std-widgets.slint";
+import { Button, ListView, Popups } from "controls.slint";
 import { Icons, Theme } from "theme.slint";
-import { Bar, Card, Dialog, Field, IconButton, Tab, VolumeButton } from "widgets.slint";
+import { Bar, Card, Dialog, Field, IconButton, Progress, Tab, VolumeButton } from "widgets.slint";
 import { LyricLine, NowPanel } from "now.slint";
-import { Menu, MenuDivider, MenuHead, MenuLine } from "menu.slint";
-import { AboutWindow, LooksWindow, LyricsWindow, PairWindow, SoundWindow, SettingsWindow, StatsWindow } from "windows.slint";
-import { MiniWindow } from "mini.slint";
+import { MenuKind, MenuRow, MenuRowKind, MenuSizes, MenuWindow } from "menu.slint";
+import { AboutWindow, LooksWindow, LyricsWindow, ImportWindow, ImportRow, ImportWindow, PairWindow, SoundWindow, SettingsWindow, StatsWindow } from "windows.slint";
+import { LineEffect, MiniLook, MiniSide, MiniWindow, MiniWords } from "mini.slint";
 import { Tray } from "tray.slint";
 import { TileGrid, TileRow } from "tiles.slint";
 import { Stage } from "stage.slint";
 
-export { Theme, AboutWindow, LooksWindow, LyricsWindow, PairWindow, SoundWindow, SettingsWindow, StatsWindow, MiniWindow, Tray }
+export { Theme, AboutWindow, LooksWindow, LyricsWindow, ImportWindow, ImportRow, PairWindow, SoundWindow, SettingsWindow, StatsWindow, MiniWindow, MenuWindow, Tray, Icons, MenuKind, MenuRow, MenuRowKind, MenuSizes, Popups, LineEffect, MiniLook, MiniSide, MiniWords }
 
 export struct TrackRow {
     // Set for a title above the tracks of an album; nothing else is set then.
@@ -43,8 +43,6 @@ export struct TabRow {
 // `group` is one album or artist; the last three are lists made by themselves.
 export enum View { all, liked, playlist, queue, albums, artists, group, recent, forgotten, favorite }
 export enum Page { none, welcome, new-playlist, rename-playlist, remove-playlist, share-playlist, edit-track, remove-track }
-// `sort`, `sleep` and `playlists` open from the main and the track's menu.
-enum MenuKind { none, main, sort, sleep, smart, new, tab, track, playlists, playlist }
 
 component TrackLine inherits Rectangle {
     in property <TrackRow> track;
@@ -274,17 +272,17 @@ export component AppWindow inherits Window {
 
     in-out property <int> selected: -1;
     property <bool> searching;
-    property <TrackRow> edited;
+    in-out property <TrackRow> edited;
     // The playlist being renamed or deleted.
-    property <PlaylistRow> chosen;
+    in-out property <PlaylistRow> chosen;
     // The tab the menu is about.
-    property <TabRow> chosen-tab;
+    in-out property <TabRow> chosen-tab;
     // The tab being dragged, where the pointer is in the window, and the tab
     // it would go before.
     property <string> dragged-tab;
     property <length> tab-pointer;
     property <int> drop-tab;
-    pure function is-open(id: string) -> bool {
+    public pure function is-open(id: string) -> bool {
         id == "all" ? view == View.all
             : id == "liked" ? view == View.liked
             : id == "queue" ? view == View.queue
@@ -303,9 +301,6 @@ export component AppWindow inherits Window {
         else { show(View.playlist, id); }
     }
 
-    property <MenuKind> menu;
-    property <length> menu-x;
-    property <length> menu-y;
     property <bool> is-smart: view == View.recent || view == View.forgotten || view == View.favorite;
     property <bool> has-tiles: view == View.albums || view == View.artists;
     // Rows have an order of their own, which can be changed.
@@ -315,15 +310,12 @@ export component AppWindow inherits Window {
     // Where the pointer is, in the list.
     property <length> drag-y;
     // The track the menu is about, and its row.
-    property <TrackRow> menu-track;
-    property <int> menu-row;
+    in-out property <TrackRow> menu-track;
+    in-out property <int> menu-row;
     // A short message that goes away by itself.
     in-out property <string> notice;
-    function open-menu(kind: MenuKind, x: length, y: length) {
-        menu-x = x;
-        menu-y = y;
-        menu = kind;
-    }
+    // At a place in the window.
+    callback open-menu(MenuKind, length, length);
 
     // Places of the areas below the title bar.
     property <length> player-height: 72px;
@@ -396,7 +388,10 @@ export component AppWindow inherits Window {
     callback like(string);
     callback create-playlist(string);
     callback remove-playlist(string);
+    // Of an upload or a download, or less than 0.
+    in property <float> task-progress: -1;
     callback add-files();
+    callback import-music();
     callback add-folder();
     callback sync();
     callback create-library(string);
@@ -457,13 +452,7 @@ export component AppWindow inherits Window {
     property <color> shown-accent: accent;
     animate shown-accent { duration: Theme.fade; }
     changed shown-accent => { Theme.accent = shown-accent; }
-    property <bool> light: Theme.light;
-    function follow-theme() {
-        Palette.color-scheme = light ? ColorScheme.light : ColorScheme.dark;
-    }
-    changed light => { root.follow-theme(); }
     init => {
-        root.follow-theme();
         Theme.accent = shown-accent;
     }
     function close-search() {
@@ -482,10 +471,6 @@ export component AppWindow inherits Window {
     if Theme.see-through: Rectangle { background: Theme.background; }
     keys := FocusScope {
         capture-key-pressed(event) => {
-            if (root.menu != MenuKind.none) {
-                if (event.text == Key.Escape) { root.menu = MenuKind.none; }
-                return accept;
-            }
             if (root.page == Page.none && event.text == Key.Escape) {
                 if (root.stage-shown) { root.toggle-full-screen(); return accept; }
                 if (root.view == View.group && !root.searching) { root.leave-group(); return accept; }
@@ -777,6 +762,7 @@ export component AppWindow inherits Window {
                             spacing: 8px;
                             Button { text: "Add files"; clicked => { root.add-files(); } }
                             Button { text: "Add folder"; clicked => { root.add-folder(); } }
+                            Button { text: "Import from a site"; clicked => { root.import-music(); } }
                         }
                     }
                 }
@@ -793,6 +779,7 @@ export component AppWindow inherits Window {
                         overflow: elide;
                         horizontal-stretch: 1;
                     }
+                    if root.task-progress >= 0: Progress { value: root.task-progress; }
                     Text {
                         text: root.summary;
                         color: Theme.faint;
@@ -1063,7 +1050,7 @@ export component AppWindow inherits Window {
                         Button { text: "Cancel"; clicked => { root.page = Page.none; } }
                         Button {
                             text: "Delete";
-                            primary: true;
+                            danger: true;
                             clicked => { root.remove-playlist(root.chosen.id); root.page = Page.none; }
                         }
                     }
@@ -1151,7 +1138,7 @@ export component AppWindow inherits Window {
                         Button { text: "Cancel"; clicked => { root.page = Page.none; } }
                         Button {
                             text: "Remove";
-                            primary: true;
+                            danger: true;
                             clicked => { root.remove-chosen(); root.page = Page.none; }
                         }
                     }
@@ -1219,188 +1206,6 @@ export component AppWindow inherits Window {
                 border-color: Theme.accent;
                 background: Theme.popup;
                 hint := Text { text: "Drop to add to your library"; color: Theme.text; font-size: 16px; font-weight: 600; }
-            }
-        }
-
-        // Menus
-        if root.menu == MenuKind.main: Menu {
-            at-x: root.menu-x;
-            at-y: root.menu-y;
-            dismiss => { root.menu = MenuKind.none; }
-            MenuLine { icon: Icons.plus; title: "Add files…"; clicked => { root.menu = MenuKind.none; root.add-files(); } }
-            MenuLine { icon: Icons.folder; title: "Add folder…"; clicked => { root.menu = MenuKind.none; root.add-folder(); } }
-            MenuLine { icon: Icons.sync; title: "Sync now"; enabled: !root.busy; clicked => { root.menu = MenuKind.none; root.sync(); } }
-            MenuDivider { }
-            MenuLine { icon: Icons.sort; title: "Sort by"; opens: true; clicked => { root.menu = MenuKind.sort; } }
-            MenuLine {
-                icon: Icons.clock;
-                title: root.sleep < 0 ? "Sleep timer" : root.sleep == 0 ? "Sleep timer: end of track" : "Sleep timer: " + root.sleep + " min";
-                opens: true;
-                clicked => { root.menu = MenuKind.sleep; }
-            }
-            MenuDivider { }
-            MenuLine { icon: Icons.screen; title: "Full screen"; clicked => { root.menu = MenuKind.none; root.toggle-full-screen(); } }
-            MenuLine { icon: Icons.shrink; title: "Mini player"; clicked => { root.menu = MenuKind.none; root.open-mini(); } }
-            MenuLine { icon: Icons.chart; title: "Statistics"; clicked => { root.menu = MenuKind.none; root.open-stats(); } }
-            MenuLine { icon: Icons.volume; title: "Sound"; clicked => { root.menu = MenuKind.none; root.open-sound(); } }
-            MenuLine { icon: Icons.drop; title: "Customize"; clicked => { root.menu = MenuKind.none; root.customize(); } }
-            MenuLine { icon: Icons.gear; title: "Settings"; clicked => { root.menu = MenuKind.none; root.open-settings(); } }
-            MenuLine { icon: Icons.phone; title: "Connect a device"; clicked => { root.menu = MenuKind.none; root.show-pairing(); } }
-            MenuLine { icon: Icons.info; title: "About"; clicked => { root.menu = MenuKind.none; root.open-about(); } }
-            if root.update != "": MenuLine { icon: Icons.sync; title: "Update to " + root.update; clicked => { root.menu = MenuKind.none; root.install-update(); } }
-            MenuDivider { }
-            MenuLine { icon: Icons.power; title: "Quit"; clicked => { root.menu = MenuKind.none; root.quit(); } }
-        }
-        if root.menu == MenuKind.sort: Menu {
-            at-x: root.menu-x;
-            at-y: root.menu-y;
-            dismiss => { root.menu = MenuKind.none; }
-            MenuLine { icon: Icons.back; title: "Sort by"; clicked => { root.menu = MenuKind.main; } }
-            MenuDivider { }
-            for name[i] in ["Artist and album", "Title", "Artist", "Album", "Duration"]: MenuLine {
-                // Choosing a column again turns the order around.
-                title: name + (i > 0 && root.sort == i ? (root.sort-descending ? "  ↓" : "  ↑") : "");
-                checked: root.sort == i;
-                clicked => { root.sort-by(i); }
-            }
-        }
-        if root.menu == MenuKind.sleep: Menu {
-            at-x: root.menu-x;
-            at-y: root.menu-y;
-            dismiss => { root.menu = MenuKind.none; }
-            MenuLine { icon: Icons.back; title: "Sleep timer"; clicked => { root.menu = MenuKind.main; } }
-            MenuDivider { }
-            MenuLine { title: "Off"; checked: root.sleep < 0; clicked => { root.menu = MenuKind.none; root.set-sleep(-1); } }
-            for minutes in [15, 30, 45, 60, 90]: MenuLine {
-                title: "In " + minutes + " minutes";
-                clicked => { root.menu = MenuKind.none; root.set-sleep(minutes); }
-            }
-            MenuLine { title: "At the end of the track"; checked: root.sleep == 0; clicked => { root.menu = MenuKind.none; root.set-sleep(0); } }
-        }
-        if root.menu == MenuKind.smart: Menu {
-            at-x: root.menu-x;
-            at-y: root.menu-y;
-            dismiss => { root.menu = MenuKind.none; }
-            MenuLine { icon: Icons.plus; title: "Recently added"; checked: root.view == View.recent; clicked => { root.menu = MenuKind.none; root.show(View.recent, ""); } }
-            MenuLine { icon: Icons.clock; title: "Not played lately"; checked: root.view == View.forgotten; clicked => { root.menu = MenuKind.none; root.show(View.forgotten, ""); } }
-            MenuLine { icon: Icons.star; title: "Most played"; checked: root.view == View.favorite; clicked => { root.menu = MenuKind.none; root.show(View.favorite, ""); } }
-        }
-        if root.menu == MenuKind.new: Menu {
-            at-x: root.menu-x;
-            at-y: root.menu-y;
-            dismiss => { root.menu = MenuKind.none; }
-            MenuLine { icon: Icons.plus; title: "New playlist…"; clicked => { root.menu = MenuKind.none; root.page = Page.new-playlist; } }
-            MenuDivider { }
-            if root.hidden-tabs.length == 0: MenuHead {
-                title: "No hidden tabs";
-                details: "Right-click a tab to hide it. Drag to move.";
-            }
-            if root.hidden-tabs.length > 0: MenuHead { title: "Hidden tabs"; }
-            for row in root.hidden-tabs: MenuLine {
-                icon: Icons.eye;
-                title: row.name;
-                clicked => { root.menu = MenuKind.none; root.restore-tab(row.id); }
-            }
-            if root.hidden-tabs.length > 1: MenuDivider { }
-            if root.hidden-tabs.length > 1: MenuLine { icon: Icons.eye; title: "Show all"; clicked => { root.menu = MenuKind.none; root.restore-tab(""); } }
-        }
-        if root.menu == MenuKind.tab: Menu {
-            at-x: root.menu-x;
-            at-y: root.menu-y;
-            dismiss => { root.menu = MenuKind.none; }
-            MenuHead { title: root.chosen-tab.name; }
-            MenuDivider { }
-            MenuLine {
-                icon: Icons.eye-off;
-                title: "Hide tab";
-                enabled: root.tabs.length > 1;
-                clicked => { root.menu = MenuKind.none; root.hide-tab(root.chosen-tab.id, root.is-open(root.chosen-tab.id)); }
-            }
-        }
-        if root.menu == MenuKind.track: Menu {
-            at-x: root.menu-x;
-            at-y: root.menu-y;
-            dismiss => { root.menu = MenuKind.none; }
-            MenuHead {
-                title: root.marked-count > 1 ? root.marked-count + " tracks" : root.menu-track.title;
-                details: root.marked-count > 1 ? "" : root.menu-track.artist;
-            }
-            MenuDivider { }
-            MenuLine { icon: Icons.play; title: "Play"; clicked => { root.menu = MenuKind.none; root.play(root.menu-row); } }
-            MenuLine { icon: Icons.play-next; title: "Play next"; clicked => { root.menu = MenuKind.none; root.play-next(); } }
-            MenuLine { icon: Icons.enqueue; title: "Add to queue"; clicked => { root.menu = MenuKind.none; root.add-to-queue(); } }
-            if root.view == View.queue && (root.menu-row > 0 || root.marked-count > 1): MenuLine {
-                icon: Icons.minus;
-                title: "Remove from queue";
-                clicked => { root.menu = MenuKind.none; root.take-out(); }
-            }
-            MenuDivider { }
-            MenuLine {
-                icon: Icons.heart;
-                title: root.menu-track.liked ? "Remove from Liked" : "Add to Liked";
-                clicked => { root.menu = MenuKind.none; root.like-chosen(); }
-            }
-            MenuLine {
-                icon: Icons.plus;
-                title: "Add to playlist";
-                opens: true;
-                enabled: root.playlists.length > 0;
-                clicked => { root.menu = MenuKind.playlists; }
-            }
-            if root.view == View.playlist: MenuLine {
-                icon: Icons.minus;
-                title: "Remove from playlist";
-                clicked => { root.menu = MenuKind.none; root.take-out(); }
-            }
-            MenuLine { icon: Icons.link; title: root.marked-count > 1 ? "Copy links" : "Copy link"; clicked => { root.menu = MenuKind.none; root.copy-links(); } }
-            MenuDivider { }
-            if root.marked-count <= 1: MenuLine { icon: Icons.lyrics; title: "Find lyrics"; clicked => { root.menu = MenuKind.none; root.find-lyrics(root.menu-track.file); } }
-            if root.marked-count <= 1: MenuLine {
-                icon: Icons.edit;
-                title: "Edit details…";
-                clicked => { root.menu = MenuKind.none; root.edited = root.menu-track; root.page = Page.edit-track; }
-            }
-            MenuLine {
-                icon: Icons.trash;
-                title: "Remove from library…";
-                danger: true;
-                clicked => {
-                    root.menu = MenuKind.none;
-                    root.page = Page.remove-track;
-                }
-            }
-        }
-        if root.menu == MenuKind.playlists: Menu {
-            at-x: root.menu-x;
-            at-y: root.menu-y;
-            dismiss => { root.menu = MenuKind.none; }
-            MenuLine { icon: Icons.back; title: "Add to playlist"; clicked => { root.menu = MenuKind.track; } }
-            MenuDivider { }
-            for playlist in root.playlists: MenuLine {
-                icon: Icons.note;
-                title: playlist.name;
-                clicked => { root.menu = MenuKind.none; root.add-to-playlist(playlist.id); }
-            }
-        }
-        if root.menu == MenuKind.playlist: Menu {
-            at-x: root.menu-x;
-            at-y: root.menu-y;
-            dismiss => { root.menu = MenuKind.none; }
-            MenuHead { title: root.chosen.name; }
-            MenuDivider { }
-            MenuLine { icon: Icons.link; title: root.chosen.shared ? "Shared…" : "Share…"; clicked => { root.menu = MenuKind.none; root.page = Page.share-playlist; } }
-            MenuLine { icon: Icons.edit; title: "Rename…"; clicked => { root.menu = MenuKind.none; root.page = Page.rename-playlist; } }
-            MenuLine {
-                icon: Icons.eye-off;
-                title: "Hide tab";
-                enabled: root.tabs.length > 1;
-                clicked => { root.menu = MenuKind.none; root.hide-tab(root.chosen-tab.id, root.is-open(root.chosen-tab.id)); }
-            }
-            MenuLine {
-                icon: Icons.trash;
-                title: "Delete playlist…";
-                danger: true;
-                clicked => { root.menu = MenuKind.none; root.page = Page.remove-playlist; }
             }
         }
     }
