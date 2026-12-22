@@ -47,4 +47,4 @@ Put a `.conf` file into `crates/desktop/looks` and add it to the list in `crates
 
 ## Releasing
 
-Set the version in `Cargo.toml` and push a tag such as `v0.2.0`. GitHub builds the archives and the [installer](installer/windows.iss) and puts them into a draft release. Once that is published, players offer the update.
+Set the version in `Cargo.toml` and push a tag such as `v0.2.0`. GitHub builds the archives and the [installer](installer/windows.iss) and publishes them as a release, which players then offer as an update.

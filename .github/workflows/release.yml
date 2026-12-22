@@ -1,5 +1,5 @@
 name: Release
-# A tag such as v0.2.0 makes a draft; it is out once published on GitHub.
+# A tag such as v0.2.0 builds everything and publishes the release.
 on:
   push:
     tags: ["v*"]
@@ -49,3 +49,13 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
           Compress-Archive target\release\catbox-player.exe, target\release\catbox-player-desktop.exe catbox-player-windows-x64.zip
           gh release upload $env:GITHUB_REF_NAME target\installer\catbox-player-setup.exe catbox-player-windows-x64.zip
+
+  # Only once everything is there, as players offer the update right away.
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - run: gh release edit "$GITHUB_REF_NAME" --draft=false --latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

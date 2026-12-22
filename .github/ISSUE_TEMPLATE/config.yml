@@ -4,5 +4,5 @@ contact_links:
     url: https://github.com/evansvl/catbox-player/security/advisories/new
     about: Please report it here, not in a public issue.
   - name: Guide
-    url: https://github.com/evansvl/catbox-player/blob/main/docs/guide.md
+    url: https://github.com/evansvl/catbox-player/wiki/Guide
     about: Everything the player can do, keys and looks.

@@ -8,9 +8,9 @@
 
 Upload your songs once and listen on every computer, with playlists, lyrics and looks of your own.
 
-[**Download**](https://github.com/evansvl/catbox-player/releases/latest) · [Guide](docs/guide.md) · [Report a problem](https://github.com/evansvl/catbox-player/issues/new/choose)
+[**Download**](https://github.com/evansvl/catbox-player/releases/latest) · [Guide](https://github.com/evansvl/catbox-player/wiki/Guide) · [Report a problem](https://github.com/evansvl/catbox-player/issues/new/choose)
 
-![The track list with lyrics beside it](docs/images/main.png)
+![Albums as a grid of covers](docs/images/main.jpg)
 
 </div>
 
@@ -45,19 +45,19 @@ For another computer, choose "Connect a device" in the menu and enter the code t
 
 | Liquid Glass | Tokyo Night |
 |:---:|:---:|
-| ![Liquid Glass](docs/images/look-liquid-glass.png) | ![Tokyo Night](docs/images/look-tokyo-night.png) |
+| ![Liquid Glass](docs/images/look-liquid-glass.jpg) | ![Tokyo Night](docs/images/look-tokyo-night.jpg) |
 | **Latte** | **Rosé Pine** |
-| ![Latte](docs/images/look-latte.png) | ![Rosé Pine](docs/images/look-rose-pine.png) |
+| ![Latte](docs/images/look-latte.jpg) | ![Rosé Pine](docs/images/look-rose-pine.jpg) |
 
-There are also Gold, Catppuccin, Dracula, Gruvbox, Nord and more. Every look is a small text file that you can [change and share](docs/guide.md#looks).
+There are also Gold, Catppuccin, Dracula, Gruvbox, Nord and more. Every look is a small text file that you can [change and share](https://github.com/evansvl/catbox-player/wiki/Looks).
 
 ## More pictures
 
-![The full screen with a big cover and lyrics](docs/images/full-screen.png)
+![The full screen with a big cover](docs/images/full-screen.jpg)
 
-![Albums as a grid of covers](docs/images/albums.png)
+![Searching the library](docs/images/search.jpg)
 
-<div align="center"><img src="docs/images/mini.png" alt="The mini player"></div>
+<div align="center"><img src="docs/images/mini.jpg" alt="The mini player"></div>
 
 ## Questions
 
@@ -94,12 +94,9 @@ Catbox takes files of up to 200 MB, and a shared playlist can have up to 500 tra
 An Android app is planned, on the same core.
 </details>
 
-## For the curious
+## Learn more
 
-- [Guide](docs/guide.md): everything the player can do, keys and looks
-- [Command line tool](docs/cli.md)
-- [How sync works](docs/sync.md)
-- [Building and contributing](CONTRIBUTING.md)
+The [wiki](https://github.com/evansvl/catbox-player/wiki) covers everything the player can do, keys, looks, the command line tool and how sync works. To build the player or help with it, see [Contributing](CONTRIBUTING.md).
 
 The player is made with Rust and [Slint](https://slint.dev). It is not affiliated with catbox.moe.
 
