@@ -1,6 +1,6 @@
-import { Button, LineEdit, ListView, Palette } from "std-widgets.slint";
+import { Button, ListView, Palette } from "std-widgets.slint";
 import { Icons, Theme } from "theme.slint";
-import { Bar, Card, Dialog, IconButton, Tab, VolumeButton } from "widgets.slint";
+import { Bar, Card, Dialog, Field, IconButton, Tab, VolumeButton } from "widgets.slint";
 import { LyricLine, NowPanel } from "now.slint";
 import { Menu, MenuDivider, MenuHead, MenuLine } from "menu.slint";
 import { AboutWindow, LooksWindow, LyricsWindow, PairWindow, SoundWindow, SettingsWindow, StatsWindow } from "windows.slint";
@@ -668,7 +668,9 @@ export component AppWindow inherits Window {
                 if root.searching: HorizontalLayout {
                     padding: 8px;
                     padding-bottom: 4px;
-                    LineEdit {
+                    Field {
+                        icon: Icons.search;
+                        clearable: true;
                         placeholder-text: "Search titles, artists and albums";
                         text <=> root.query;
                         init => { self.focus(); }
@@ -976,7 +978,7 @@ export component AppWindow inherits Window {
                         color: Theme.dim;
                         wrap: word-wrap;
                     }
-                    secret := LineEdit {
+                    secret := Field {
                         input-type: InputType.password;
                         init => { self.focus(); }
                         placeholder-text: joining ? "Pairing code" : "userhash";
@@ -1007,7 +1009,7 @@ export component AppWindow inherits Window {
                     title: "New playlist";
                     has-field: true;
                     close => { root.page = Page.none; }
-                    name := LineEdit {
+                    name := Field {
                         placeholder-text: "Name";
                         init => { self.focus(); }
                         accepted => { create.clicked(); }
@@ -1029,7 +1031,7 @@ export component AppWindow inherits Window {
                     title: "Rename playlist";
                     has-field: true;
                     close => { root.page = Page.none; }
-                    new-name := LineEdit {
+                    new-name := Field {
                         text: root.chosen.name;
                         init => { self.focus(); self.select-all(); }
                         accepted => { rename.clicked(); }
@@ -1106,7 +1108,7 @@ export component AppWindow inherits Window {
                         spacing: 8px;
                         Row {
                             Text { text: "Title"; color: Theme.dim; vertical-alignment: center; }
-                            new-title := LineEdit {
+                            new-title := Field {
                                 text: root.edited.title;
                                 horizontal-stretch: 1;
                                 init => { self.focus(); }
@@ -1115,11 +1117,11 @@ export component AppWindow inherits Window {
                         }
                         Row {
                             Text { text: "Artist"; color: Theme.dim; vertical-alignment: center; }
-                            new-artist := LineEdit { text: root.edited.artist; accepted => { save.clicked(); } }
+                            new-artist := Field { text: root.edited.artist; accepted => { save.clicked(); } }
                         }
                         Row {
                             Text { text: "Album"; color: Theme.dim; vertical-alignment: center; }
-                            new-album := LineEdit { text: root.edited.album; accepted => { save.clicked(); } }
+                            new-album := Field { text: root.edited.album; accepted => { save.clicked(); } }
                         }
                     }
                     save := Button {

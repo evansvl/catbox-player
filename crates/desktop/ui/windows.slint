@@ -1,6 +1,6 @@
-import { AboutSlint, Button, LineEdit, ListView, Palette } from "std-widgets.slint";
+import { AboutSlint, Button, ListView, Palette } from "std-widgets.slint";
 import { Icons, Theme } from "theme.slint";
-import { Choice, IconButton, Toggle } from "widgets.slint";
+import { Choice, Field, IconButton, Toggle } from "widgets.slint";
 import { LookRow, LooksPanel } from "looks.slint";
 import { SoundSettings } from "sound.slint";
 
@@ -284,7 +284,8 @@ export component LyricsWindow inherits ToolWindow {
     forward-focus: field;
     HorizontalLayout {
         spacing: 8px;
-        field := LineEdit {
+        field := Field {
+            icon: Icons.search;
             placeholder-text: "Title and artist";
             horizontal-stretch: 1;
             accepted(text) => { root.search(text); }
