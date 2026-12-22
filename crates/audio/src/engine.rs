@@ -13,6 +13,12 @@ use crate::{Event, Item, Result};
 /// How often the engine tops up the buffer and looks at the clock.
 const TICK: Duration = Duration::from_millis(30);
 const DEVICE_RETRY: Duration = Duration::from_secs(1);
+/// A device that asks for no sound this long has silently stopped. Bluetooth
+/// ones may take a second or two to begin.
+const DEVICE_STALL: Duration = Duration::from_secs(4);
+/// A device that fails before asking for sound this often is not opened again
+/// at once.
+const STEADY_BEATS: u64 = 10;
 /// How far the level of an item moves per frame when it is changed.
 const LEVEL_STEP: f32 = 1.0 / 4800.0;
 
@@ -33,6 +39,10 @@ pub(crate) struct Engine {
     open_output: OpenOutput,
     output: Option<Output>,
     last_device_attempt: Option<Instant>,
+    /// How often the device had asked for sound when it was opened, and when
+    /// last looked at, with the time of the last change.
+    beats_at_open: u64,
+    last_beat: (u64, Instant),
     mixer: Mixer,
 }
 
@@ -83,6 +93,8 @@ impl Engine {
             open_output,
             output: None,
             last_device_attempt: None,
+            beats_at_open: 0,
+            last_beat: (0, Instant::now()),
             mixer: Mixer::default(),
         }
     }
@@ -133,7 +145,7 @@ impl Engine {
                 self.mixer.next = None;
                 self.mixer.active = false;
                 // Lets the device sleep.
-                self.output = None;
+                self.close_output();
                 self.shared.device_lost.store(false, Ordering::Relaxed);
             }
         }
@@ -203,13 +215,30 @@ impl Engine {
         }
     }
 
+    fn close_output(&mut self) {
+        if let Some(output) = self.output.take() {
+            // Nothing it does or says from here on counts.
+            self.shared.next_generation();
+            output.abandon();
+        }
+    }
+
     /// Opens the device if needed. Returns whether there is one.
     fn ensure_output(&mut self) -> bool {
         if !self.mixer.active {
             return false;
         }
-        if self.shared.device_lost.swap(false, Ordering::Relaxed) {
-            self.output = None;
+        let beats = self.shared.beats.load(Ordering::Relaxed);
+        if beats != self.last_beat.0 {
+            self.last_beat = (beats, Instant::now());
+        }
+        let stalled = self.output.is_some() && self.last_beat.1.elapsed() >= DEVICE_STALL;
+        if self.shared.device_lost.load(Ordering::Relaxed) || stalled {
+            if self.output.is_some() && beats - self.beats_at_open < STEADY_BEATS {
+                self.last_device_attempt = Some(Instant::now());
+            }
+            self.close_output();
+            self.shared.device_lost.store(false, Ordering::Relaxed);
         }
         if self.output.is_some() {
             return true;
@@ -225,6 +254,8 @@ impl Engine {
         match (self.open_output)(&self.shared) {
             Ok(output) => {
                 self.last_device_attempt = None;
+                self.beats_at_open = self.shared.beats.load(Ordering::Relaxed);
+                self.last_beat = (self.beats_at_open, Instant::now());
                 // Samples in the old ring are gone and the rate may differ:
                 // continue from what was heard last.
                 let position = self.clock.position(&self.shared);
@@ -377,7 +408,7 @@ impl Engine {
         if drained && self.output.is_some() {
             self.reset();
             self.mixer.active = false;
-            self.output = None;
+            self.close_output();
             if let Some(mark) = heard {
                 (self.on_event)(Event::Finished(mark.id));
             }
@@ -538,7 +569,8 @@ mod tests {
                 Box::new(move |e| log.lock().unwrap().push(e)),
                 Box::new(move |shared| {
                     let (producer, consumer) = ring(RATE);
-                    let _ = send.send(Renderer::new(consumer, shared.clone(), RATE));
+                    let generation = shared.next_generation();
+                    let _ = send.send(Renderer::new(consumer, shared.clone(), generation, RATE));
                     Ok(Output {
                         _stream: None,
                         rate: RATE,
@@ -857,6 +889,62 @@ mod tests {
         rig.listen(28800);
         assert_eq!(rig.position_ms(), 100);
         assert_eq!(rig.events(), [Event::Started(1), Event::Started(2)]);
+    }
+
+    #[test]
+    fn a_device_that_stops_asking_is_opened_again() {
+        let mut rig = Rig::new();
+        rig.engine.handle(Command::Play(
+            item(1, "wav", tone(48000, 0..48000)),
+            Duration::ZERO,
+        ));
+        rig.listen(24000);
+        rig.renderer = None;
+        rig.step();
+        assert!(rig.renderer.is_none(), "it may just be slow");
+        rig.engine.last_beat.1 = Instant::now().checked_sub(DEVICE_STALL).unwrap();
+        rig.step();
+        assert!(rig.renderer.is_some());
+        assert_eq!(rig.position_ms(), 500);
+        rig.listen(4800);
+        assert_eq!(rig.position_ms(), 600);
+    }
+
+    #[test]
+    fn a_device_left_behind_stays_silent() {
+        let mut rig = Rig::new();
+        rig.engine.handle(Command::Play(
+            item(1, "wav", tone(48000, 0..48000)),
+            Duration::ZERO,
+        ));
+        rig.listen(24000);
+        let mut old = rig.renderer.take().unwrap();
+        rig.engine.shared.device_lost.store(true, Ordering::Relaxed);
+        rig.step();
+        old.render(480, |_, frame| assert_eq!(frame, [0.0; 2]));
+        assert_eq!(rig.position_ms(), 500);
+        let heard = rig.listen(4800);
+        assert!(heard.iter().any(|s| s.abs() > 0.1));
+        assert_eq!(rig.position_ms(), 600);
+    }
+
+    #[test]
+    fn a_device_that_keeps_failing_is_given_time() {
+        let mut rig = Rig::new();
+        rig.engine.handle(Command::Play(
+            item(1, "wav", tone(48000, 0..48000)),
+            Duration::ZERO,
+        ));
+        rig.listen(480);
+        rig.renderer = None;
+        rig.engine.shared.device_lost.store(true, Ordering::Relaxed);
+        rig.step();
+        assert!(rig.renderer.is_none());
+        rig.engine.last_device_attempt = Instant::now().checked_sub(DEVICE_RETRY);
+        rig.step();
+        assert!(rig.renderer.is_some());
+        rig.listen(4800);
+        assert_eq!(rig.position_ms(), 110);
     }
 
     /// One second of a 440 Hz tone in each format users are likely to have.

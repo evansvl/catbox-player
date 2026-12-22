@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -9,6 +10,14 @@ use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::equalizer::{BANDS, Equalizer, STEP_FRAMES};
 use crate::{Error, Result};
+
+/// How long the system may take to open a device, and how many of its calls may
+/// hang at a time.
+const OPEN_TIMEOUT: Duration = Duration::from_secs(4);
+const MAX_OPENING: u32 = 4;
+/// How often to look whether another device has become the default.
+#[cfg(windows)]
+const DEFAULT_CHECK: Duration = Duration::from_millis(500);
 
 /// State shared by the handle, the engine and the device callback.
 pub(crate) struct Shared {
@@ -24,6 +33,11 @@ pub(crate) struct Shared {
     /// Frames before this one are thrown away unheard.
     pub discard_until: AtomicU64,
     pub device_lost: AtomicBool,
+    /// How often the device has asked for sound.
+    pub beats: AtomicU64,
+    /// Counts the devices opened. Only the last may play, as one that hangs is
+    /// left behind.
+    generation: AtomicU64,
 }
 
 impl Default for Shared {
@@ -37,6 +51,8 @@ impl Default for Shared {
             consumed: AtomicU64::new(0),
             discard_until: AtomicU64::new(0),
             device_lost: AtomicBool::new(false),
+            beats: AtomicU64::new(0),
+            generation: AtomicU64::new(0),
         }
     }
 }
@@ -48,6 +64,15 @@ impl Shared {
 
     pub fn is_paused(&self) -> bool {
         self.paused.load(Ordering::Relaxed)
+    }
+
+    /// The number of a device about to be opened, which silences others.
+    pub fn next_generation(&self) -> u64 {
+        self.generation.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    fn is_current(&self, generation: u64) -> bool {
+        self.generation.load(Ordering::Relaxed) == generation
     }
 
     pub fn set_gain(&self, gain: f32) {
@@ -123,6 +148,7 @@ impl Clock {
 pub(crate) struct Renderer {
     ring: Consumer<f32>,
     shared: Arc<Shared>,
+    generation: u64,
     /// Follows the target gain gradually, to avoid clicks.
     gain: f32,
     step: f32,
@@ -130,10 +156,11 @@ pub(crate) struct Renderer {
 }
 
 impl Renderer {
-    pub fn new(ring: Consumer<f32>, shared: Arc<Shared>, rate: u32) -> Self {
+    pub fn new(ring: Consumer<f32>, shared: Arc<Shared>, generation: u64, rate: u32) -> Self {
         Self {
             ring,
             shared,
+            generation,
             gain: 0.0,
             // Full scale in 10 ms.
             step: 100.0 / rate as f32,
@@ -143,6 +170,13 @@ impl Renderer {
 
     /// Produces one stereo frame at a time for `frames` frames.
     pub fn render(&mut self, frames: usize, mut write: impl FnMut(usize, [f32; 2])) {
+        if !self.shared.is_current(self.generation) {
+            for i in 0..frames {
+                write(i, [0.0; 2]);
+            }
+            return;
+        }
+        self.shared.beats.fetch_add(1, Ordering::Relaxed);
         self.discard();
         let target = if self.shared.is_paused() {
             0.0
@@ -209,15 +243,39 @@ pub(crate) struct Output {
 }
 
 impl Output {
-    pub fn open(shared: &Arc<Shared>) -> Result<Self> {
-        let device = cpal::default_host()
-            .default_output_device()
-            .ok_or(Error::NoDevice)?;
+    /// Opens the device elsewhere, as the system may never answer while devices
+    /// come and go.
+    pub fn open_in_time(shared: &Arc<Shared>) -> Result<Self> {
+        static OPENING: AtomicU32 = AtomicU32::new(0);
+        if OPENING.load(Ordering::Relaxed) >= MAX_OPENING {
+            return Err(Error::DeviceHangs);
+        }
+        OPENING.fetch_add(1, Ordering::Relaxed);
+        let generation = shared.next_generation();
+        let shared = shared.clone();
+        let (sender, receiver) = channel();
+        std::thread::spawn(move || {
+            let output = Self::open(&shared, generation);
+            OPENING.fetch_sub(1, Ordering::Relaxed);
+            // Closed right away if nobody waits for it any more.
+            let _ = sender.send(output);
+        });
+        let output = receiver.recv_timeout(OPEN_TIMEOUT);
+        output.unwrap_or(Err(Error::DeviceHangs))
+    }
+
+    /// Closes the device elsewhere, as one that is gone may hang too.
+    pub fn abandon(self) {
+        std::thread::spawn(move || drop(self));
+    }
+
+    fn open(shared: &Arc<Shared>, generation: u64) -> Result<Self> {
+        let device = default_device().ok_or(Error::NoDevice)?;
         let supported = device.default_output_config()?;
         let config = supported.config();
         let rate = config.sample_rate;
         let (producer, consumer) = ring(rate);
-        let renderer = Renderer::new(consumer, shared.clone(), rate);
+        let renderer = Renderer::new(consumer, shared.clone(), generation, rate);
         let stream = match supported.sample_format() {
             SampleFormat::F32 => build::<f32>(&device, config, renderer, shared),
             SampleFormat::I16 => build::<i16>(&device, config, renderer, shared),
@@ -228,12 +286,47 @@ impl Output {
             _ => build::<f32>(&device, config, renderer, shared),
         }?;
         stream.play()?;
+        #[cfg(windows)]
+        follow_default(device.id()?, shared.clone(), generation);
         Ok(Self {
             _stream: Some(stream),
             rate,
             ring: producer,
         })
     }
+}
+
+#[cfg(not(windows))]
+fn default_device() -> Option<cpal::Device> {
+    cpal::default_host().default_output_device()
+}
+
+/// The device that is the default now. What cpal calls the default one is opened
+/// in a way that Windows may refuse for good once a Bluetooth device has come or
+/// gone: "Cannot change thread mode after it is set".
+#[cfg(windows)]
+fn default_device() -> Option<cpal::Device> {
+    let host = cpal::default_host();
+    let id = host.default_output_device()?.id().ok()?;
+    host.device_by_id(&id)
+}
+
+/// Reports the device lost when another becomes the default, as a stream stays
+/// with the device it was opened on.
+#[cfg(windows)]
+fn follow_default(opened: cpal::DeviceId, shared: Arc<Shared>, generation: u64) {
+    std::thread::spawn(move || {
+        while shared.is_current(generation) {
+            std::thread::sleep(DEFAULT_CHECK);
+            let device = cpal::default_host().default_output_device();
+            // There may be none for a moment while they change.
+            let id = device.and_then(|d| d.id().ok());
+            if id.is_some_and(|id| id != opened) && shared.is_current(generation) {
+                shared.device_lost.store(true, Ordering::Relaxed);
+                return;
+            }
+        }
+    });
 }
 
 fn build<T: SizedSample + FromSample<f32>>(
@@ -244,6 +337,7 @@ fn build<T: SizedSample + FromSample<f32>>(
 ) -> Result<cpal::Stream> {
     let channels = usize::from(config.channels);
     let shared = shared.clone();
+    let generation = renderer.generation;
     let stream = device.build_output_stream(
         config,
         move |data: &mut [T], _| {
@@ -260,10 +354,8 @@ fn build<T: SizedSample + FromSample<f32>>(
         },
         move |error| {
             use cpal::ErrorKind::*;
-            if matches!(
-                error.kind(),
-                DeviceNotAvailable | DeviceChanged | StreamInvalidated
-            ) {
+            // These leave the stream running. After any other it may be over.
+            if !matches!(error.kind(), Xrun | RealtimeDenied) && shared.is_current(generation) {
                 shared.device_lost.store(true, Ordering::Relaxed);
             }
         },

@@ -36,6 +36,8 @@ pub enum Error {
     Device(#[from] cpal::Error),
     #[error("no audio device found")]
     NoDevice,
+    #[error("the sound device does not answer")]
+    DeviceHangs,
     #[error("resampling: {0}")]
     Resample(String),
     #[error("measuring loudness: {0}")]
@@ -148,7 +150,14 @@ impl Player {
         std::thread::Builder::new()
             .name("audio".into())
             .spawn(move || {
-                Engine::new(receiver, s, c, Box::new(on_event), Box::new(Output::open)).run()
+                Engine::new(
+                    receiver,
+                    s,
+                    c,
+                    Box::new(on_event),
+                    Box::new(Output::open_in_time),
+                )
+                .run()
             })
             .expect("spawn audio thread");
         Self {
