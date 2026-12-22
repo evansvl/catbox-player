@@ -61,10 +61,10 @@ impl Lines {
         self.divider();
     }
 
-    fn title(&mut self, title: &str, details: &str) {
+    fn title(&mut self, title: &str) -> &mut MenuRow {
         let row = self.add(SharedString::new(), title, Act::Nothing);
         row.kind = MenuRowKind::Title;
-        row.details = details.into();
+        row
     }
 
     fn divider(&mut self) {
@@ -89,6 +89,11 @@ impl App {
         on_question(&self.ui, ask);
         self.windows.on_question(ask);
         menu.on_chosen(|row| post(move |app| app.choose_in_menu(row as usize)));
+        menu.on_visit(|album| post(move |app| app.visit_from_menu(album)));
+        self.ui
+            .on_visit_artist(|file, x, y| post(move |app| app.visit_artist(&file, (x, y))));
+        self.ui
+            .on_visit_album(|file| post(move |app| app.visit(&file, View::Albums, 0)));
         menu.on_step(|by| post(move |app| app.step_in_menu(by)));
         menu.on_leave(|| {
             post(|app| {
@@ -139,6 +144,46 @@ impl App {
             lines
                 .act(SharedString::new(), title, move |_| answer(i))
                 .checked = i == question.checked;
+        }
+        self.show_menu(None, lines);
+    }
+
+    /// Goes to the artist of a track, or asks which of them.
+    fn visit_artist(&self, file: &str, at: (f32, f32)) {
+        let artists = self.groups_of(file, View::Artists);
+        if artists.len() < 2 {
+            return self.visit(file, View::Artists, 0);
+        }
+        let file = file.to_owned();
+        self.ask(Question {
+            owner: owner(&self.ui),
+            titles: artists.iter().map(|a| a.title().into()).collect(),
+            checked: -1,
+            at,
+            answer: Rc::new(move |choice| {
+                let file = file.clone();
+                post(move |app| app.visit(&file, View::Artists, choice as usize));
+            }),
+        });
+    }
+
+    /// The same from the menu of the track, which then shows the artists.
+    fn visit_from_menu(&self, album: bool) {
+        let file = self.ui.get_menu_track().file;
+        let kind = if album { View::Albums } else { View::Artists };
+        let groups = self.groups_of(&file, kind);
+        if groups.len() < 2 {
+            self.close_menu();
+            self.focus_owner();
+            return self.visit(&file, kind, 0);
+        }
+        let mut lines = Lines(Vec::new());
+        lines.back(self.icons().get_back(), "Artists", MenuKind::Track);
+        for (i, group) in groups.iter().enumerate() {
+            let file = file.clone();
+            lines.act(SharedString::new(), group.title(), move |app| {
+                app.visit(&file, kind, i)
+            });
         }
         self.show_menu(None, lines);
     }
@@ -361,10 +406,10 @@ impl App {
         let hidden = self.ui.get_hidden_tabs();
         if hidden.row_count() == 0 {
             let how = "Right-click a tab to hide it. Drag to move.";
-            lines.title("No hidden tabs", how);
+            lines.title("No hidden tabs").details = how.into();
             return;
         }
-        lines.title("Hidden tabs", "");
+        lines.title("Hidden tabs");
         for tab in hidden.iter() {
             lines.act(icons.get_eye(), &tab.name, move |app| {
                 app.ui.invoke_restore_tab(tab.id.clone())
@@ -389,7 +434,7 @@ impl App {
     }
 
     fn tab_menu(&self, lines: &mut Lines) {
-        lines.title(&self.ui.get_chosen_tab().name, "");
+        lines.title(&self.ui.get_chosen_tab().name);
         lines.divider();
         self.hide_line(lines);
     }
@@ -400,9 +445,11 @@ impl App {
         let (row, view) = (self.ui.get_menu_row(), self.ui.get_view());
         let several = marked > 1;
         if several {
-            lines.title(&format!("{marked} tracks"), "");
+            lines.title(&format!("{marked} tracks"));
         } else {
-            lines.title(&track.title, &track.artist);
+            let row = lines.title(&track.title);
+            row.artist = track.artist.clone();
+            row.album = track.album.clone();
         }
         lines.divider();
         lines.act(icons.get_play(), "Play", move |app| app.ui.invoke_play(row));
@@ -465,7 +512,7 @@ impl App {
     fn playlist_menu(&self, lines: &mut Lines) {
         let icons = self.icons();
         let playlist = self.ui.get_chosen();
-        lines.title(&playlist.name, "");
+        lines.title(&playlist.name);
         lines.divider();
         let share = if playlist.shared {
             "Shared…"

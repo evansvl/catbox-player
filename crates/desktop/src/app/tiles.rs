@@ -67,7 +67,7 @@ impl Group {
         }
     }
 
-    fn title(&self) -> &str {
+    pub(super) fn title(&self) -> &str {
         match self {
             Self::Album(_, name) | Self::Artist(name) | Self::Genre(name) => name,
         }
@@ -176,7 +176,41 @@ impl App {
             row.cover = covers.get(&tile.group).cloned().unwrap_or_default();
             (tile.group.clone(), row)
         });
-        let Some((group, row)) = opened else { return };
+        if let Some((group, row)) = opened {
+            self.open_group(group, row);
+        }
+    }
+
+    /// The albums or artists that a track belongs to.
+    pub(super) fn groups_of(&self, file: &str, kind: View) -> Vec<Group> {
+        let tracks = self.library.borrow().tracks().unwrap_or_default();
+        let track = tracks.iter().find(|t| t.file.as_str() == file);
+        track.map_or_else(Vec::new, |track| Group::of(track, kind))
+    }
+
+    /// Opens one of them, from anywhere.
+    pub(super) fn visit(&self, file: &str, kind: View, index: usize) {
+        let Some(group) = self.groups_of(file, kind).into_iter().nth(index) else {
+            return;
+        };
+        let mut all = self.library.borrow().tracks().unwrap_or_default();
+        sort(&mut all, self.ui.get_sort(), self.ui.get_sort_descending());
+        let same = |tile: &Tile| tile.group.key() == group.key();
+        let Some(tile) = tiles(&all, kind).into_iter().find(same) else {
+            return;
+        };
+        let mut row = row(&tile);
+        let cover = self.covers.borrow().get(&tile.group).cloned();
+        let wanted = cover.is_none();
+        row.cover = cover.unwrap_or_default();
+        self.ui.invoke_close_search();
+        self.open_group(tile.group.clone(), row);
+        if wanted {
+            self.ask_for_covers(vec![(tile.group, tile.tracks)]);
+        }
+    }
+
+    fn open_group(&self, group: Group, row: TileRow) {
         self.ui.set_group_kind(group.kind());
         self.ui.set_group(row);
         *self.group.borrow_mut() = Some(group);

@@ -242,7 +242,11 @@ impl Windows {
         let height = |row: &MenuRow| match row.kind {
             MenuRowKind::Choice => sizes.get_line(),
             MenuRowKind::Divider => sizes.get_divider(),
-            MenuRowKind::Title if row.details.is_empty() => sizes.get_head(),
+            MenuRowKind::Title
+                if row.details.is_empty() && row.artist.is_empty() && row.album.is_empty() =>
+            {
+                sizes.get_head()
+            }
             MenuRowKind::Title => sizes.get_tall_head(),
         };
         let height = 2.0 * sizes.get_padding() + rows.iter().map(height).sum::<f32>();

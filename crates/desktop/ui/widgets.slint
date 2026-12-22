@@ -8,6 +8,59 @@ export component Card inherits Rectangle {
     border-color: Theme.border;
 }
 
+// A name that leads to what it names.
+component Link {
+    in property <string> text;
+    in property <string> label;
+    in property <length> font-size;
+    callback clicked();
+    min-width: 0px;
+    preferred-width: words.preferred-width;
+    max-width: words.preferred-width;
+    preferred-height: words.preferred-height;
+    accessible-role: button;
+    accessible-label: label + " " + text;
+    accessible-action-default => { root.clicked(); }
+    words := Text {
+        width: 100%;
+        text: root.text;
+        color: area.has-hover ? Theme.accent : Theme.dim;
+        font-size: root.font-size;
+        overflow: elide;
+    }
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Who made a track and what it is from.
+export component Names inherits HorizontalLayout {
+    in property <string> artist;
+    in property <string> album;
+    in property <length> font-size: 12px;
+    callback artist-clicked();
+    callback album-clicked();
+    if root.artist != "": Link {
+        text: root.artist;
+        label: "Show the artist";
+        font-size: root.font-size;
+        clicked => { root.artist-clicked(); }
+    }
+    if root.artist != "" && root.album != "": Text {
+        text: " · ";
+        color: Theme.dim;
+        font-size: root.font-size;
+    }
+    if root.album != "": Link {
+        text: root.album;
+        label: "Show the album";
+        font-size: root.font-size;
+        clicked => { root.album-clicked(); }
+    }
+    Rectangle { min-width: 0px; preferred-width: 0px; horizontal-stretch: 1; }
+}
+
 export component IconButton {
     in property <string> icon;
     in property <string> label;

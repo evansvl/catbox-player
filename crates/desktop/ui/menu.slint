@@ -1,4 +1,5 @@
 import { Icons, Theme } from "theme.slint";
+import { Names } from "widgets.slint";
 
 // `sort`, `sleep` and `playlists` open from the main and the track's menu.
 export enum MenuKind { main, sort, sleep, smart, new, tab, track, playlists, playlist }
@@ -10,6 +11,9 @@ export struct MenuRow {
     icon: string,
     title: string,
     details: string,
+    // Of the track that a title is about.
+    artist: string,
+    album: string,
     disabled: bool,
     // For what cannot be undone.
     danger: bool,
@@ -105,7 +109,11 @@ component MenuDivider {
 component MenuHead {
     in property <string> title;
     in property <string> details;
-    height: details == "" ? MenuSizes.head : MenuSizes.tall-head;
+    in property <string> artist;
+    in property <string> album;
+    // To the album, or else to the artist.
+    callback visit(bool);
+    height: details == "" && artist == "" && album == "" ? MenuSizes.head : MenuSizes.tall-head;
     VerticalLayout {
         padding: 10px;
         padding-top: 7px;
@@ -125,6 +133,14 @@ component MenuHead {
             overflow: elide;
             preferred-width: 0;
         }
+        if root.artist != "" || root.album != "": Names {
+            artist: root.artist;
+            album: root.album;
+            font-size: 11px;
+            preferred-width: 0;
+            artist-clicked => { root.visit(false); }
+            album-clicked => { root.visit(true); }
+        }
     }
 }
 
@@ -134,6 +150,8 @@ export component MenuWindow inherits Window {
     in property <[MenuRow]> rows;
     in-out property <int> selected: -1;
     callback chosen(int);
+    // Goes to the album of the track it is about, or else to the artist.
+    callback visit(bool);
     // Selects the next choice, or the previous one for -1.
     callback step(int);
     callback leave();
@@ -175,7 +193,13 @@ export component MenuWindow inherits Window {
                         }
                         clicked => { root.chosen(i); }
                     }
-                    if row.kind == MenuRowKind.title: MenuHead { title: row.title; details: row.details; }
+                    if row.kind == MenuRowKind.title: MenuHead {
+                        title: row.title;
+                        details: row.details;
+                        artist: row.artist;
+                        album: row.album;
+                        visit(album) => { root.visit(album); }
+                    }
                     if row.kind == MenuRowKind.divider: MenuDivider { }
                 }
             }
