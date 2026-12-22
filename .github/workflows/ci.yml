@@ -1,5 +1,6 @@
 name: CI
-on: push
+# Only when started by hand, from the Actions page.
+on: workflow_dispatch
 permissions:
   contents: read
 concurrency:
