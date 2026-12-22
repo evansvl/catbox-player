@@ -1,0 +1,51 @@
+name: Release
+# A tag such as v0.2.0 makes a draft; it is out once published on GitHub.
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag must match the version in Cargo.toml
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - run: gh release create "$GITHUB_REF_NAME" --draft --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  build:
+    needs: version
+    strategy:
+      matrix:
+        os: [ubuntu-22.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libfontconfig-dev
+      # So that it runs without the Visual C++ libraries.
+      - if: runner.os == 'Windows'
+        run: echo "RUSTFLAGS=-Ctarget-feature=+crt-static" >> "$GITHUB_ENV"
+      - run: cargo test --workspace --locked
+      - run: cargo build --release --locked -p catbox-desktop -p catbox-cli
+      - if: runner.os == 'Linux'
+        run: |
+          tar -C target/release -czf catbox-player-linux-x64.tar.gz catbox-player catbox-player-desktop
+          gh release upload "$GITHUB_REF_NAME" catbox-player-linux-x64.tar.gz
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install innosetup --no-progress -y
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DVersion=$($env:GITHUB_REF_NAME.Substring(1))" installer\windows.iss
+          if ($LASTEXITCODE) { exit 1 }
+          Compress-Archive target\release\catbox-player.exe, target\release\catbox-player-desktop.exe catbox-player-windows-x64.zip
+          gh release upload $env:GITHUB_REF_NAME target\installer\catbox-player-setup.exe catbox-player-windows-x64.zip
