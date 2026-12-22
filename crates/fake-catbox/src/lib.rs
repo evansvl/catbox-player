@@ -87,6 +87,16 @@ fn handle(mut request: Request, state: &mut State, url: &str, userhash: &str) {
         let fields = read_multipart(&mut request);
         let (status, body) = api(state, url, userhash, &fields);
         let _ = request.respond(Response::from_string(body).with_status_code(status));
+    } else if *request.method() == Method::Post && path == "/resources/internals/api.php" {
+        let fields = read_multipart(&mut request);
+        assert!(!fields.contains_key("userhash"), "litterbox is anonymous");
+        let time = String::from_utf8_lossy(&fields["time"]).into_owned();
+        state.calls.push(("litter".into(), time));
+        state.counter += 1;
+        let name = format!("l{:05}.jpg", state.counter);
+        let body = format!("{url}/{name}");
+        state.files.insert(name, fields["fileToUpload"].clone());
+        let _ = request.respond(Response::from_string(body));
     } else if let Some(album) = path.strip_prefix("/c/") {
         let response = match state.albums.get(album) {
             Some(files) => Response::from_string(album_page(url, files)),

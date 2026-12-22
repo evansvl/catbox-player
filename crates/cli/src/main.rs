@@ -109,10 +109,9 @@ fn main() -> Result<()> {
             .join("catbox-player"),
     };
     create_private_dir(&dir)?;
-    let endpoints = cli.server.map_or_else(Endpoints::default, |url| Endpoints {
-        site: url.clone(),
-        files: url,
-    });
+    let endpoints = cli
+        .server
+        .map_or_else(Endpoints::default, |url| Endpoints::at(&url));
     let library = Library::open(&dir.join("library.db"))?;
     App {
         dir,

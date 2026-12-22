@@ -142,6 +142,11 @@ pub struct App {
     listening: RefCell<Listening>,
     discord: RefCell<Option<Discord>>,
     shown_in_discord: RefCell<Option<Playing>>,
+    /// Covers uploaded for Discord: where they are, and until when.
+    shared_covers: RefCell<HashMap<String, (String, i64)>>,
+    /// Those being uploaded.
+    sharing: RefCell<HashSet<String>>,
+    share_soon: Timer,
     /// When the sleep timer stops the music.
     sleep_at: Cell<Option<Instant>>,
     /// Files dropped on the window that are not being uploaded yet.
@@ -176,6 +181,8 @@ pub struct App {
     style: RefCell<Style>,
     /// The current cover, for looks that take their colors from it.
     picture: RefCell<Option<Arc<image::RgbaImage>>>,
+    /// The track it belongs to, as a new one is loaded after the track starts.
+    picture_of: RefCell<Option<FileName>>,
     /// What the wallpaper on screen was made of.
     wallpaper_of: RefCell<Option<(Wallpaper, f32, Option<FileName>)>>,
     /// Gains of the equalizer, as shown.
@@ -232,6 +239,9 @@ pub fn run(dir: &Path, endpoints: Endpoints, hidden: bool) -> Result<()> {
         listening: RefCell::default(),
         discord: RefCell::default(),
         shown_in_discord: RefCell::default(),
+        shared_covers: RefCell::default(),
+        sharing: RefCell::default(),
+        share_soon: Timer::default(),
         sleep_at: Cell::default(),
         dropped: RefCell::default(),
         drop_soon: Timer::default(),
@@ -259,6 +269,7 @@ pub fn run(dir: &Path, endpoints: Endpoints, hidden: bool) -> Result<()> {
         removed_look: RefCell::default(),
         style: RefCell::default(),
         picture: RefCell::default(),
+        picture_of: RefCell::default(),
         wallpaper_of: RefCell::default(),
         bands: Rc::new(VecModel::from(vec![0.0; BANDS])),
         measurer: Measurer::start(|file, loudness| {
@@ -453,6 +464,12 @@ impl App {
             let on = !app.windows.settings.get_discord();
             app.set_discord(on);
             app.remember("discord", &on);
+        });
+        on!(settings, on_toggle_discord_button, |app| {
+            let on = !app.windows.settings.get_discord_button();
+            app.windows.settings.set_discord_button(on);
+            app.remember("discord_button", &on);
+            app.show_in_discord();
         });
         on!(settings, on_toggle_updates, |app| {
             let on = !app.windows.settings.get_updates();
@@ -1125,7 +1142,7 @@ impl App {
         let limit = CACHE_LIMITS.iter().position(|(_, l)| *l == cache_limit());
         storage.set_limit(limit.map_or(-1, |i| i as i32));
         self.show_used();
-        self.open(storage, (460.0, 620.0));
+        self.open(storage, (460.0, 720.0));
     }
 
     fn show_used(&self) {
@@ -1867,6 +1884,8 @@ impl App {
     fn show_picture(&self, file: &FileName, picture: Option<image::RgbaImage>) {
         if self.cover_of.borrow().as_ref() == Some(file) {
             *self.picture.borrow_mut() = picture.map(Arc::new);
+            *self.picture_of.borrow_mut() = Some(file.clone());
+            self.show_in_discord();
             self.color_from_cover();
             self.show_backdrop();
         }
@@ -1903,6 +1922,13 @@ impl App {
         // The fake server of the tests is not worth an update.
         let real = self.endpoints.site == Endpoints::default().site;
         self.windows.settings.set_updates(updates && real);
+        if let Ok(Some(covers)) = library.setting("shared_covers") {
+            *self.shared_covers.borrow_mut() = covers;
+        }
+        let button = library.setting("discord_button").ok().flatten();
+        self.windows
+            .settings
+            .set_discord_button(button.unwrap_or(false));
         let discord = library.setting("discord").ok().flatten().unwrap_or(false);
         let crossfade = library.setting("crossfade").ok().flatten().unwrap_or(0);
         let volume: f32 = library.setting("volume").ok().flatten().unwrap_or(1.0);

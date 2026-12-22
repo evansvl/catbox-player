@@ -4,11 +4,13 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
+use catbox_core::litterbox;
 use catbox_core::plays::{self, Period, Plays};
+use sha2::{Digest, Sha256};
 
 use super::*;
-use crate::StatRow;
 use crate::discord::{self, Discord, Playing};
+use crate::{StatRow, update};
 
 /// Longer gaps between looks at the clock mean that the computer slept.
 const MAX_GAP: Duration = Duration::from_secs(5);
@@ -17,6 +19,8 @@ const WRITE_AFTER: Duration = Duration::from_secs(30);
 /// A track counts as played after half of it, or this much.
 const LONG_ENOUGH: Duration = Duration::from_secs(4 * 60);
 const LIST_LENGTH: usize = 100;
+/// How long a track plays before its cover is uploaded for Discord.
+const SHARE_AFTER: Duration = Duration::from_secs(5);
 const MONTH: i64 = 30 * 24 * 60 * 60;
 
 /// How much of the current track was heard.
@@ -163,14 +167,18 @@ impl App {
         let playback = self.playback.borrow();
         let (playing, position) = (playback.is_playing(), playback.position());
         drop(playback);
+        let button = self.windows.settings.get_discord_button();
         // The clock runs on its own there, so that a pause must hide the track.
         let playing = self.current_track().filter(|_| playing).map(|track| {
             let now = plays::now() * 1000;
             let start = now - position.as_millis() as i64;
+            let cover = self.cover_for_discord();
             Playing {
                 title: track.title,
                 artist: track.artist.unwrap_or_default(),
                 album: track.album.unwrap_or_default(),
+                cover,
+                button: button.then_some(update::PAGE),
                 start,
                 end: start + track.duration_ms as i64,
             }
@@ -180,6 +188,7 @@ impl App {
             // Times are never equal to the millisecond.
             (Some(a), Some(b)) => {
                 (&a.title, &a.artist, &a.album) == (&b.title, &b.artist, &b.album)
+                    && (&a.cover, a.button) == (&b.cover, b.button)
                     && a.start.abs_diff(b.start) < 2500
             }
             (a, b) => a == b,
@@ -188,6 +197,66 @@ impl App {
             discord.show(playing.clone());
             *shown = playing;
         }
+    }
+
+    /// The address of the current cover. Discord only shows pictures from the
+    /// internet, so one that is not there yet is uploaded soon.
+    fn cover_for_discord(&self) -> Option<String> {
+        let file = self.cover_of.borrow().clone()?;
+        if self.picture_of.borrow().as_ref() != Some(&file) {
+            return None;
+        }
+        let picture = self.picture.borrow().clone()?;
+        let key = Sha256::digest(picture.as_raw());
+        let key: String = key.iter().map(|b| format!("{b:02x}")).collect();
+        let shared = self.shared_covers.borrow();
+        if let Some((address, until)) = shared.get(&key)
+            && *until > plays::now()
+        {
+            return Some(address.clone());
+        }
+        // Not for tracks that are skipped.
+        self.share_soon
+            .start(slint::TimerMode::SingleShot, SHARE_AFTER, move || {
+                let (key, picture) = (key.clone(), picture.clone());
+                post(move |app| app.share_cover(key, picture));
+            });
+        None
+    }
+
+    fn share_cover(&self, key: String, picture: Arc<image::RgbaImage>) {
+        let wanted = self.discord.borrow().is_some() && self.playback.borrow().is_playing();
+        let current = self
+            .picture
+            .borrow()
+            .as_ref()
+            .is_some_and(|p| Arc::ptr_eq(p, &picture));
+        if !wanted || !current || !self.sharing.borrow_mut().insert(key.clone()) {
+            return;
+        }
+        let endpoints = self.endpoints.clone();
+        std::thread::spawn(move || {
+            let picture = image::DynamicImage::ImageRgba8((*picture).clone()).to_rgb8();
+            let mut jpeg = std::io::Cursor::new(Vec::new());
+            let address = picture
+                .write_to(&mut jpeg, image::ImageFormat::Jpeg)
+                .ok()
+                .and_then(|()| litterbox::upload(&endpoints, jpeg.into_inner(), "cover.jpg").ok());
+            post(move |app| {
+                app.sharing.borrow_mut().remove(&key);
+                // Without a cover the status is still worth showing.
+                let Some(address) = address else { return };
+                let now = plays::now();
+                let mut shared = app.shared_covers.borrow_mut();
+                shared.retain(|_, (_, until)| *until > now);
+                // Not to the last minute, as a track goes on for a while.
+                let until = now + litterbox::KEPT.as_secs() as i64 - 60 * 60;
+                shared.insert(key, (address, until));
+                app.remember("shared_covers", &*shared);
+                drop(shared);
+                app.show_in_discord();
+            });
+        });
     }
 }
 

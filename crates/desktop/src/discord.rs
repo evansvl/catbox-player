@@ -23,6 +23,10 @@ pub struct Playing {
     pub title: String,
     pub artist: String,
     pub album: String,
+    /// Address of a picture.
+    pub cover: Option<String>,
+    /// Where a button leads that offers the player to others.
+    pub button: Option<&'static str>,
     /// In milliseconds since 1970.
     pub start: i64,
     pub end: i64,
@@ -145,6 +149,12 @@ fn activity(playing: &Playing) -> Value {
     if !by.is_empty() {
         activity["state"] = text(&by).into();
     }
+    if let Some(cover) = &playing.cover {
+        activity["assets"] = json!({"large_image": cover});
+    }
+    if let Some(page) = playing.button {
+        activity["buttons"] = json!([{"label": "Get Catbox Player", "url": page}]);
+    }
     activity
 }
 
@@ -217,6 +227,8 @@ mod tests {
             title: "Song".into(),
             artist: "Artist".into(),
             album: "Album".into(),
+            cover: Some("https://litter.catbox.moe/abc.jpg".into()),
+            button: Some("https://example.com"),
             start: 1_000,
             end: 61_000,
         };
@@ -241,6 +253,11 @@ mod tests {
         assert_eq!(activity["details"], "Song");
         assert_eq!(activity["state"], "Artist · Album");
         assert_eq!(
+            activity["assets"]["large_image"],
+            "https://litter.catbox.moe/abc.jpg"
+        );
+        assert_eq!(activity["buttons"][0]["url"], "https://example.com");
+        assert_eq!(
             activity["timestamps"],
             json!({"start": 1_000, "end": 61_000})
         );
@@ -259,12 +276,16 @@ mod tests {
             title: "я".into(),
             artist: String::new(),
             album: String::new(),
+            cover: None,
+            button: None,
             start: 1,
             end: 2,
         };
         let activity = activity(&playing);
         assert_eq!(activity["details"], "я ");
         assert_eq!(activity.get("state"), None);
+        assert_eq!(activity.get("assets"), None);
+        assert_eq!(activity.get("buttons"), None);
         assert_eq!(text(&"ы".repeat(500)).chars().count(), MAX_TEXT);
     }
 }

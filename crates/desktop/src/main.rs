@@ -64,9 +64,8 @@ fn run() -> Result<()> {
             .join("catbox-player"),
     };
     catbox_core::account::create_private_dir(&dir)?;
-    let endpoints = cli.server.map_or_else(Endpoints::default, |url| Endpoints {
-        site: url.clone(),
-        files: url,
-    });
+    let endpoints = cli
+        .server
+        .map_or_else(Endpoints::default, |url| Endpoints::at(&url));
     app::run(&dir, endpoints, cli.hidden)
 }
