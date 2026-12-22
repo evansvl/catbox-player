@@ -237,8 +237,9 @@ export component TextEdit inherits Rectangle {
             input := TextInput {
                 x: 11px;
                 y: 9px;
-                width: parent.width - 22px;
-                height: parent.height - 18px;
+                // All of the text, as nothing outside of this is drawn.
+                width: view.content-width - 22px;
+                height: view.content-height - 18px;
                 single-line: false;
                 wrap: no-wrap;
                 page-height: view.visible-height;
