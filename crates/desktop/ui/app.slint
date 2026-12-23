@@ -117,27 +117,45 @@ component TrackLine inherits Rectangle {
             horizontal-alignment: right;
             width: 28px;
         }
-        if root.track.artist != "": Text {
-            text: root.track.artist;
-            color: root.current ? Theme.accent : Theme.dim;
-            vertical-alignment: center;
-            overflow: elide;
-            max-width: self.preferred-width;
-        }
-        Text {
-            text: root.track.title;
-            color: root.current ? Theme.accent : Theme.text;
-            vertical-alignment: center;
-            overflow: elide;
+        // The title matters most: a long artist gets a third if there is not
+        // enough room, and the album what is left.
+        names := Rectangle {
             horizontal-stretch: 1;
-        }
-        if !root.grouped: Text {
-            text: root.track.album;
-            color: Theme.faint;
-            vertical-alignment: center;
-            horizontal-alignment: right;
-            overflow: elide;
-            max-width: self.preferred-width;
+            min-width: 0px;
+            property <length> gap: 8px;
+            artist := Text {
+                x: 0px;
+                width: root.track.artist == "" ? 0px
+                    : min(self.preferred-width, max(names.width / 3, names.width - names.gap - title.preferred-width));
+                height: 100%;
+                text: root.track.artist;
+                color: root.current ? Theme.accent : Theme.dim;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            title := Text {
+                x: artist.width == 0px ? 0px : artist.width + names.gap;
+                width: max(0px, names.width - self.x - (album.width == 0px ? 0px : album.width + names.gap));
+                height: 100%;
+                text: root.track.title;
+                color: root.current ? Theme.accent : Theme.text;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            album := Text {
+                property <length> room: names.width - title.x - title.preferred-width - names.gap;
+                property <length> wanted: min(self.preferred-width, self.room);
+                x: names.width - self.width;
+                // A few letters of it would say nothing.
+                width: root.grouped || root.track.album == "" || (self.room < 60px && self.wanted < self.preferred-width) ? 0px : self.wanted;
+                height: 100%;
+                visible: self.width > 0px;
+                text: root.track.album;
+                color: Theme.faint;
+                vertical-alignment: center;
+                horizontal-alignment: right;
+                overflow: elide;
+            }
         }
         Rectangle {
             width: 22px;

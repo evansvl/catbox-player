@@ -845,7 +845,7 @@ dependencies = [
 
 [[package]]
 name = "catbox-audio"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "cpal",
  "ebur128",
@@ -858,7 +858,7 @@ dependencies = [
 
 [[package]]
 name = "catbox-cli"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "anyhow",
  "catbox-core",
@@ -872,7 +872,7 @@ dependencies = [
 
 [[package]]
 name = "catbox-core"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "chacha20poly1305",
  "fake-catbox",
@@ -891,7 +891,7 @@ dependencies = [
 
 [[package]]
 name = "catbox-desktop"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "anyhow",
  "catbox-audio",
@@ -1728,7 +1728,7 @@ checksum = "af9673d8203fcb076b19dfd17e38b3d4ae9f44959416ea532ce72415a6020365"
 
 [[package]]
 name = "fake-catbox"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "tiny_http",
 ]
