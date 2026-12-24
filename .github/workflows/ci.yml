@@ -51,3 +51,24 @@ jobs:
             target/release/catbox-player-desktop
             target/release/catbox-player.exe
             target/release/catbox-player-desktop.exe
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - run: rustup toolchain install stable --profile minimal --target aarch64-linux-android && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - run: cargo install cargo-ndk --version 4.1.2 --locked
+      # Without the key of the releases it is signed as a test.
+      - run: bash android/gradlew -p android assembleTrial -Pabis=arm64-v8a
+      - uses: actions/upload-artifact@v4
+        with:
+          name: catbox-player-Android
+          if-no-files-found: error
+          path: android/app/build/outputs/apk/trial/app-trial.apk

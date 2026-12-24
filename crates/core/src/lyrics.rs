@@ -183,7 +183,7 @@ pub struct Finder {
 
 impl Finder {
     pub fn new() -> Result<Self> {
-        let http = Client::builder()
+        let http = crate::http::builder()
             .user_agent(concat!("music-player/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(30))

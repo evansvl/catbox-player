@@ -1,11 +1,10 @@
 //! What was listened to and for how long: statistics, lists made from them,
 //! and the track shown in Discord.
 
-use std::collections::HashMap;
 use std::time::Instant;
 
 use catbox_core::Catbox;
-use catbox_core::plays::{self, Period, Plays};
+use catbox_core::plays::{self, OwnList, Period, Plays};
 use sha2::{Digest, Sha256};
 
 use super::*;
@@ -18,12 +17,10 @@ const MAX_GAP: Duration = Duration::from_secs(5);
 const WRITE_AFTER: Duration = Duration::from_secs(30);
 /// A track counts as played after half of it, or this much.
 const LONG_ENOUGH: Duration = Duration::from_secs(4 * 60);
-const LIST_LENGTH: usize = 100;
 /// How long a track plays before its cover is uploaded for Discord.
 const SHARE_AFTER: Duration = Duration::from_secs(5);
 /// When it is tried again if that fails.
 const SHARE_AGAIN: Duration = Duration::from_secs(10 * 60);
-const MONTH: i64 = 30 * 24 * 60 * 60;
 
 /// How much of the current track was heard.
 #[derive(Default)]
@@ -105,52 +102,34 @@ impl App {
             1 => Period::this_year(now),
             _ => Period::AllTime,
         };
-        let library = self.library.borrow();
-        let (Ok(plays), Ok(tracks)) = (library.plays(period), library.tracks()) else {
+        let Ok(heard) = self.library.borrow().stats(period) else {
             return;
         };
-        let mut heard: Vec<(&Track, Plays)> = tracks
-            .iter()
-            .filter_map(|t| Some((t, *plays.get(&t.file)?)))
-            .collect();
-        let mut artists = HashMap::<String, (&str, Plays)>::new();
-        for (track, plays) in &heard {
-            for artist in track.artists() {
-                let known = artists.entry(artist.to_lowercase());
-                known.or_insert((artist, Plays::default())).1 += *plays;
-            }
-        }
-        // The totals include tracks that are not in the library any more.
-        let mut total = Plays::default();
-        plays.values().for_each(|p| total += *p);
         let stats = &self.windows.stats;
-        stats.set_time(hours(total.seconds).into());
-        stats.set_plays(total.count.to_string().into());
-        stats.set_tracks(plays.len().to_string().into());
-        heard.sort_by_key(|(_, p)| std::cmp::Reverse((p.count, p.seconds)));
-        let most = heard.first().map_or(0, |(_, p)| p.count);
-        let rows = heard.iter().take(10).map(|(track, plays)| {
+        stats.set_time(hours(heard.total.seconds).into());
+        stats.set_plays(heard.total.count.to_string().into());
+        stats.set_tracks(heard.different_tracks.to_string().into());
+        let most = heard.tracks.first().map_or(0, |(_, p)| p.count);
+        let rows = heard.tracks.iter().take(10).map(|(track, plays)| {
             let artist = track.artist.as_deref().unwrap_or_default();
             stat_row(&track.title, artist, *plays, most)
         });
         stats.set_top_tracks(ModelRc::new(rows.collect::<VecModel<_>>()));
-        let mut artists: Vec<_> = artists.into_values().collect();
-        artists.sort_by_key(|(name, p)| (std::cmp::Reverse((p.count, p.seconds)), *name));
-        let most = artists.first().map_or(0, |(_, p)| p.count);
-        let rows = artists.iter().take(10);
+        let most = heard.artists.first().map_or(0, |(_, p)| p.count);
+        let rows = heard.artists.iter().take(10);
         let rows = rows.map(|(name, plays)| stat_row(name, &hours(plays.seconds), *plays, most));
         stats.set_top_artists(ModelRc::new(rows.collect::<VecModel<_>>()));
     }
 
     /// Keeps and orders the tracks of a list that makes itself.
     pub(super) fn pick(&self, tracks: Vec<Track>, view: View) -> catbox_core::Result<Vec<Track>> {
-        let library = self.library.borrow();
-        let plays = library.plays(Period::AllTime)?;
-        let added: HashMap<FileName, i64> = tracks
-            .iter()
-            .map(|t| Ok((t.file.clone(), library.added(t)?)))
-            .collect::<catbox_core::Result<_>>()?;
-        Ok(pick(tracks, view, &plays, &added, plays::now()))
+        let list = match view {
+            View::Recent => OwnList::Recent,
+            View::Favorite => OwnList::MostPlayed,
+            _ => OwnList::Forgotten,
+        };
+        let habits = self.library.borrow().habits(&tracks)?;
+        Ok(habits.pick(list, tracks))
     }
 
     // Discord
@@ -295,66 +274,9 @@ fn hours(seconds: u64) -> String {
     }
 }
 
-fn pick(
-    mut tracks: Vec<Track>,
-    view: View,
-    plays: &HashMap<FileName, Plays>,
-    added: &HashMap<FileName, i64>,
-    now: i64,
-) -> Vec<Track> {
-    let added = |t: &Track| added.get(&t.file).copied().unwrap_or_default();
-    let plays = |t: &Track| plays.get(&t.file).copied().unwrap_or_default();
-    match view {
-        View::Recent => tracks.sort_by_key(|t| std::cmp::Reverse(added(t))),
-        View::Favorite => {
-            tracks.retain(|t| plays(t).count > 0);
-            tracks.sort_by_key(|t| std::cmp::Reverse((plays(t).count, plays(t).seconds)));
-        }
-        _ => {
-            // New ones have not had their chance yet.
-            let last = |t: &Track| plays(t).last.max(added(t));
-            tracks.retain(|t| last(t) < now - MONTH);
-            tracks.sort_by_key(last);
-        }
-    }
-    tracks.truncate(LIST_LENGTH);
-    tracks
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn lists_make_themselves() {
-        let names = ["a", "b", "c", "d"];
-        let file = |name: &str| -> FileName { format!("{name}.mp3").parse().unwrap() };
-        let tracks: Vec<Track> = names
-            .iter()
-            .map(|n| {
-                serde_json::from_value(serde_json::json!({
-                    "file": file(n), "title": n, "sha256": "",
-                }))
-                .unwrap()
-            })
-            .collect();
-        let day = 24 * 60 * 60;
-        let now = 1000 * day;
-        // Old and loved, old and never heard, new, old and heard yesterday.
-        let added = [100, 200, 999, 300].map(|d| d * day);
-        let added = names.iter().zip(added).map(|(n, t)| (file(n), t)).collect();
-        let plays = HashMap::from([
-            (file("a"), Plays::from((9, 900, 900 * day))),
-            (file("d"), Plays::from((2, 200, 999 * day))),
-        ]);
-        let list = |view| -> String {
-            let picked = pick(tracks.clone(), view, &plays, &added, now);
-            picked.into_iter().map(|t| t.title).collect()
-        };
-        assert_eq!(list(View::Recent), "cdba");
-        assert_eq!(list(View::Favorite), "ad");
-        assert_eq!(list(View::Forgotten), "ba");
-    }
 
     #[test]
     fn times_are_told_in_hours() {

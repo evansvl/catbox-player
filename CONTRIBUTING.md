@@ -15,8 +15,27 @@ cargo run --release -p catbox-desktop
 | `crates/core` | catbox API, database, sync, encryption, downloading tracks to disk |
 | `crates/audio` | audio engine: gapless playback, crossfade, high-quality resampling |
 | `crates/desktop` | the `catbox-player-desktop` player, built with Slint |
+| `crates/mobile` | the core as the Android player sees it, through [UniFFI](https://mozilla.github.io/uniffi-rs/) |
+| `android` | the player for Android, in Kotlin with Jetpack Compose |
 | `crates/cli` | the `catbox-player` command line tool |
 | `crates/fake-catbox` | an in-memory fake catbox, for tests only |
+
+### Android
+
+You need JDK 21, the Android SDK with NDK 29.0.14206865, and these:
+
+```bash
+rustup target add aarch64-linux-android x86_64-linux-android
+cargo install cargo-ndk --locked
+```
+
+Then, in `android`:
+
+```bash
+./gradlew installDebug
+```
+
+This also builds the core and the Kotlin code that calls it. With `-Pabis=x86_64` it does so for the emulator only, which is faster.
 
 ## Trying things out
 
@@ -25,6 +44,8 @@ Please don't test on the real catbox. Start the fake server and pass the address
 ```bash
 cargo run -p fake-catbox --example serve
 ```
+
+Debug builds for Android read that address from the file `files/server` in the folder of the app. Let the phone reach your computer with `adb reverse`.
 
 ## Before a pull request
 
@@ -48,3 +69,5 @@ Put a `.conf` file into `crates/desktop/looks` and add it to the list in `crates
 ## Releasing
 
 Set the version in `Cargo.toml` and push a tag such as `v0.2.0`. GitHub builds the archives and the [installer](installer/windows.iss) and publishes them as a release, which players then offer as an update.
+
+The Android app is signed with a key that has to stay the same, or phones refuse the update. The workflow takes it from two secrets of the repository: `ANDROID_KEYSTORE`, the keystore in Base64 with a key named `catbox-player`, and `ANDROID_KEYSTORE_PASSWORD`.

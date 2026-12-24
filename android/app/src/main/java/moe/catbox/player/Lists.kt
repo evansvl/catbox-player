@@ -1,0 +1,454 @@
+package moe.catbox.player
+
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import uniffi.catbox_mobile.Song
+import uniffi.catbox_mobile.SongList
+
+/** An album, artist or playlist among others. */
+private class Tile(
+    val key: String,
+    val title: String,
+    val details: String,
+    val songs: List<Song>,
+    val place: Place,
+    val more: (() -> Unit)? = null,
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TabScreen(model: PlayerModel, menu: (Song) -> Unit) =
+    PullToRefreshBox(model.syncing, model::sync, Modifier.fillMaxSize()) {
+        val tab = model.places.tab
+        when {
+            !model.loaded -> {}
+            // Playlists can be made before there is music.
+            model.songs.isEmpty() && tab != Tab.Playlists ->
+                Empty(tab.chosen, "No music yet", "Add songs on your computer, then pull down to sync")
+            else -> when (tab) {
+                Tab.Home -> HomeScreen(model)
+                Tab.Albums -> AlbumsTab(model)
+                Tab.Songs -> SongsTab(model, menu)
+                Tab.Playlists -> PlaylistsTab(model)
+                Tab.Artists -> ArtistsTab(model)
+            }
+        }
+    }
+
+@Composable
+private fun SongsTab(model: PlayerModel, menu: (Song) -> Unit) {
+    val shown = model.settings.songs
+    val songs = remember(model.songs, shown) {
+        model.songs.ordered(shown, { it.title }, { it.added })
+    }
+    Songs(model, songs, menu) {
+        Toolbar(shown, { model.settings.songs = it }, listOf(By.Artist, By.Name, By.Added), false)
+    }
+}
+
+@Composable
+private fun AlbumsTab(model: PlayerModel) {
+    val shown = model.settings.albums
+    val tiles = remember(model.songs, shown) {
+        val albums = model.songs.filter { it.album != "" }.groupBy { it.place() }.map { (album, songs) ->
+            val by = if (album.artist == "") "" else "${album.artist} · "
+            Tile("$album", album.name, by + count(songs.size, "track"), songs, album)
+        }
+        albums.ordered(shown, { it.title }, { tile -> tile.songs.maxOf { it.added } })
+    }
+    Tiles(model, tiles, shown, Icons.albumFull, "No albums found") {
+        Toolbar(shown, { model.settings.albums = it }, listOf(By.Artist, By.Name, By.Added), true)
+    }
+}
+
+@Composable
+private fun ArtistsTab(model: PlayerModel) {
+    val shown = model.settings.artists
+    val tiles = remember(model.songs, shown) {
+        val artists = model.songs.flatMap { song -> song.artists.map { it to song } }
+            // Artists are the same in any letters.
+            .groupBy { it.first.lowercase() }.map { (key, found) ->
+                val name = found[0].first
+                Tile(key, name, count(found.size, "track"), found.map { it.second }, Place.Artist(name))
+            }
+        artists.ordered(shown, { it.title }, { it.songs.size.toLong() })
+    }
+    Tiles(model, tiles, shown, Icons.artistFull, "No artists found", round = true) {
+        Toolbar(shown, { model.settings.artists = it }, listOf(By.Name, By.Tracks), true)
+    }
+}
+
+@Composable
+private fun PlaylistsTab(model: PlayerModel) = Box(Modifier.fillMaxSize()) {
+    val shown = model.settings.playlists
+    var menu by remember { mutableStateOf<SongList?>(null) }
+    var naming by remember { mutableStateOf(false) }
+    val tiles = remember(model.playlists, model.songs, shown) {
+        val lists = model.playlists.map { list ->
+            val details = count(list.files.size, "track")
+            Tile(list.id, list.name, details, model.known(list.files), Place.Playlist(list.id)) { menu = list }
+        }
+        lists.ordered(shown, { it.title }, { 0 })
+    }
+    Tiles(model, tiles, shown, null, "") {
+        Row(Modifier.padding(bottom = 6.dp), Arrangement.spacedBy(14.dp)) {
+            Shelf("Liked", Icons.heartOutline, Color(0xFF573C52), Color(0xFFE6CADF), Modifier.weight(1f)) {
+                model.places.open(Place.Liked)
+            }
+            Shelf("History", Icons.history, Color(0xFF27406B), Color(0xFFBBD2FF), Modifier.weight(1f)) {
+                model.places.open(Place.List(Made.History))
+            }
+        }
+        if (tiles.isNotEmpty()) Toolbar(shown, { model.settings.playlists = it }, listOf(By.Name), true)
+        else Text("Your playlists will be here", Modifier.padding(4.dp, 18.dp), Look.dim)
+    }
+    FloatingActionButton(
+        { naming = true }, Modifier.align(Alignment.BottomEnd).padding(20.dp).size(64.dp),
+        RoundedCornerShape(20.dp), Look.accent, Look.background,
+    ) { Icon(Icons.plus, "New playlist", Modifier.size(26.dp)) }
+    menu?.let { list -> PlaylistMenu(model, list) { menu = null } }
+    if (naming) NameDialog("New playlist", "", "Create", { naming = false }, model::createPlaylist)
+}
+
+private fun <T> List<T>.ordered(shown: Shown, name: (T) -> String, number: (T) -> Long): List<T> {
+    val list = when (shown.by) {
+        // As the core has them.
+        By.Artist -> this
+        By.Name -> sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER, name))
+        By.Added, By.Tracks -> sortedByDescending(number)
+    }
+    return if (shown.turned) list.reversed() else list
+}
+
+/** What to order by, which way, and whether as a list or a grid. */
+@Composable
+private fun Toolbar(shown: Shown, change: (Shown) -> Unit, choices: List<By>, grids: Boolean) = Row(
+    Modifier.fillMaxWidth().padding(vertical = 6.dp), Arrangement.SpaceBetween, Alignment.CenterVertically,
+) {
+    var open by remember { mutableStateOf(false) }
+    Row(
+        Modifier.height(44.dp).clip(CircleShape).background(Look.bar),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box {
+            val click = { if (choices.size > 1) open = true else change(shown.copy(turned = !shown.turned)) }
+            Text(
+                shown.by.title, Modifier.clickable(onClick = click).padding(18.dp, 12.dp, 6.dp, 12.dp),
+                fontSize = 14.sp, fontWeight = FontWeight.Medium,
+            )
+            DropdownMenu(open, { open = false }, containerColor = Look.raised) {
+                choices.forEach { by ->
+                    DropdownMenuItem({ Text(by.title, color = if (by == shown.by) Look.accent else Look.text) }, {
+                        open = false
+                        change(shown.copy(by = by, turned = false))
+                    })
+                }
+            }
+        }
+        IconButton({ change(shown.copy(turned = !shown.turned)) }) {
+            Icon(Icons.arrowUp, "Turn around", Modifier.size(18.dp).rotate(if (shown.turned) 180f else 0f))
+        }
+    }
+    if (grids) Row(Modifier.clip(CircleShape).background(Look.bar).padding(4.dp)) {
+        listOf(false to Icons.rows, true to Icons.grid).forEach { (grid, icon) ->
+            val on = shown.grid == grid
+            Box(
+                Modifier.size(46.dp, 36.dp).clip(CircleShape)
+                    .background(if (on) Look.accent.copy(alpha = 0.2f) else Color.Transparent)
+                    .selectable(on) { change(shown.copy(grid = grid)) },
+                Alignment.Center,
+            ) {
+                val color = if (on) Look.accent else Look.dim
+                Icon(icon, if (grid) "Grid" else "List", Modifier.size(20.dp), color)
+            }
+        }
+    }
+}
+
+@Composable
+private fun Shelf(
+    name: String, icon: ImageVector, back: Color, front: Color, modifier: Modifier, open: () -> Unit,
+) = Box(
+    modifier.height(116.dp).clip(RoundedCornerShape(26.dp)).background(back).clickable(onClick = open)
+) {
+    Icon(icon, null, Modifier.align(Alignment.BottomEnd).offset(18.dp, 18.dp).size(88.dp), front.copy(alpha = 0.18f))
+    Box(Modifier.padding(16.dp).size(36.dp).background(front, CircleShape), Alignment.Center) {
+        Icon(icon, null, Modifier.size(20.dp), back)
+    }
+    Text(
+        name, Modifier.align(Alignment.BottomStart).padding(16.dp, 14.dp), front,
+        fontSize = 19.sp, fontWeight = FontWeight.SemiBold,
+    )
+}
+
+@Composable
+private fun Tiles(
+    model: PlayerModel, tiles: List<Tile>, shown: Shown, icon: ImageVector?, none: String,
+    round: Boolean = false, head: @Composable () -> Unit,
+) {
+    if (tiles.isEmpty() && icon != null) return Empty(icon, none, "")
+    LazyVerticalGrid(
+        if (shown.grid) GridCells.Adaptive(150.dp) else GridCells.Fixed(1), Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp, 6.dp, 16.dp, 96.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(if (shown.grid) 16.dp else 0.dp),
+    ) {
+        item(span = { GridItemSpan(maxLineSpan) }) { Column { head() } }
+        items(tiles, { it.key }) { tile ->
+            if (shown.grid) GridTile(model, tile, round) else RowTile(model, tile, round)
+        }
+    }
+}
+
+@Composable
+private fun GridTile(model: PlayerModel, tile: Tile, round: Boolean) = Column(
+    Modifier.clip(RoundedCornerShape(24.dp)).clickable { model.places.open(tile.place) },
+    horizontalAlignment = if (round) Alignment.CenterHorizontally else Alignment.Start,
+) {
+    Box {
+        Cover(
+            tile.songs.firstOrNull()?.file, Covers.TILE, if (round) 200.dp else 24.dp,
+            Modifier.fillMaxWidth().aspectRatio(1f),
+        )
+        if (!round && tile.songs.isNotEmpty()) Badge(Icons.play, "Play ${tile.title}", Alignment.BottomStart) {
+            model.play(tile.songs, 0)
+        }
+        tile.more?.let { Badge(Icons.more, "More", Alignment.TopEnd, it) }
+    }
+    Column(
+        Modifier.padding(4.dp, 8.dp, 4.dp, 4.dp),
+        horizontalAlignment = if (round) Alignment.CenterHorizontally else Alignment.Start,
+    ) {
+        Line(tile.title, Look.text, FontWeight.Medium)
+        Line(tile.details, Look.dim, size = 13)
+    }
+}
+
+/** A button on a cover, whatever its colors. */
+@Composable
+private fun androidx.compose.foundation.layout.BoxScope.Badge(
+    icon: ImageVector, name: String, place: Alignment, click: () -> Unit,
+) = Box(
+    Modifier.align(place).padding(8.dp).size(40.dp).clip(RoundedCornerShape(14.dp))
+        .background(Look.background.copy(alpha = 0.6f)).clickable(onClick = click),
+    Alignment.Center,
+) { Icon(icon, name, Modifier.size(18.dp)) }
+
+@Composable
+private fun RowTile(model: PlayerModel, tile: Tile, round: Boolean) = Row(
+    Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { model.places.open(tile.place) }
+        .padding(4.dp, 7.dp),
+    verticalAlignment = Alignment.CenterVertically,
+) {
+    Cover(tile.songs.firstOrNull()?.file, Covers.SMALL, if (round) 27.dp else 12.dp, Modifier.size(54.dp))
+    Column(Modifier.weight(1f).padding(start = 14.dp)) {
+        Line(tile.title, Look.text, size = 16)
+        Line(tile.details, Look.dim, size = 13)
+    }
+    tile.more?.let { IconButton(it) { Icon(Icons.more, "More", Modifier.size(20.dp), Look.dim) } }
+}
+
+@Composable
+fun Title(text: String, back: () -> Unit) = Row(
+    Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically,
+) {
+    IconButton(back) { Icon(Icons.back, "Back") }
+    Text(
+        text, Modifier.padding(start = 4.dp, end = 16.dp), fontSize = 24.sp, fontWeight = FontWeight.SemiBold,
+        maxLines = 1, overflow = TextOverflow.Ellipsis,
+    )
+}
+
+@Composable
+fun PlaceScreen(model: PlayerModel, place: Place, menu: (Song) -> Unit) = Column {
+    val places = model.places
+    val list = (place as? Place.Playlist)?.let { open -> model.playlists.find { it.id == open.id } }
+    val mix = (place as? Place.Mix)?.let { open -> model.home?.mixes?.find { it.id == open.id } }
+    val songs = remember(model.songs, model.home, place, list) {
+        when (place) {
+            is Place.Album -> model.songs.filter { it.place() == place }
+            is Place.Artist -> model.songs.filter { song ->
+                song.artists.any { it.equals(place.name, ignoreCase = true) }
+            }
+            is Place.Playlist -> model.known(list?.files.orEmpty())
+            is Place.Mix -> model.known(mix?.files.orEmpty())
+            is Place.List -> model.known(model.home?.let(place.made.of).orEmpty())
+            else -> model.songs.filter { it.liked }
+        }
+    }
+    val title = when (place) {
+        is Place.Album -> place.name
+        is Place.Artist -> place.name
+        is Place.Playlist -> list?.name.orEmpty()
+        is Place.Mix -> "${mix?.name.orEmpty()} mix"
+        is Place.List -> place.made.title
+        else -> "Liked"
+    }
+    Title(title, places::back)
+    if (songs.isEmpty()) return@Column when (place) {
+        is Place.List -> Empty(Icons.history, "Nothing here yet", "This list makes itself while you listen")
+        Place.Liked -> Empty(Icons.heart, "Nothing here yet", "Tap the heart of a song you like")
+        else -> Empty(Icons.playlist, "Nothing here yet", "Add songs from their menu")
+    }
+    Songs(model, songs, menu, numbered = place is Place.Album) {
+        Row(Modifier.padding(start = 4.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            val rounding = if (place is Place.Artist) 62.dp else 24.dp
+            Cover(songs[0].file, Covers.TILE, rounding, Modifier.size(124.dp))
+            Column(Modifier.padding(start = 18.dp)) {
+                if (place is Place.Album && place.artist != "") {
+                    Text(
+                        place.artist, Modifier.clickable { places.open(Place.Artist(place.artist)) },
+                        maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                val length = songs.sumOf { it.durationMs.toLong() }
+                Line("${count(songs.size, "track")} · ${clock(length)}", Look.dim, size = 14)
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button({ model.play(songs, 0) }) { Icon(Icons.play, "Play", Modifier.size(20.dp)) }
+                    OutlinedButton({ model.playShuffled(songs) }) {
+                        Icon(Icons.shuffle, "Shuffle", Modifier.size(20.dp))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SearchScreen(model: PlayerModel, menu: (Song) -> Unit) = Column(Modifier.imePadding()) {
+    var query by rememberSaveable { mutableStateOf("") }
+    var found by remember { mutableStateOf<List<Song>?>(null) }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { if (query == "") focus.requestFocus() }
+    LaunchedEffect(query, model.songs) { found = if (query.isBlank()) null else model.search(query) }
+    Row(
+        Modifier.fillMaxWidth().padding(16.dp, 8.dp).height(56.dp).clip(CircleShape).background(Look.raised)
+            .padding(horizontal = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(model.places::back) { Icon(Icons.back, "Back") }
+        TextField(
+            query, { query = it }, Modifier.weight(1f).focusRequester(focus),
+            placeholder = { Text("Title, artist, album or genre", maxLines = 1) }, singleLine = true,
+            colors = TextFieldDefaults.colors(
+                focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
+                focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
+            ),
+        )
+        if (query != "") IconButton({ query = "" }) { Icon(Icons.close, "Clear", Modifier.size(20.dp)) }
+    }
+    val songs = found ?: return@Column
+    if (songs.isEmpty()) Empty(Icons.search, "Nothing found", "Try fewer or other words")
+    else Songs(model, songs, menu)
+}
+
+/** A list of tracks; a tap plays it from there on. */
+@Composable
+private fun Songs(
+    model: PlayerModel,
+    songs: List<Song>,
+    menu: (Song) -> Unit,
+    numbered: Boolean = false,
+    head: (@Composable () -> Unit)? = null,
+) = LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 6.dp, bottom = 12.dp)) {
+    head?.let { item { Box(Modifier.padding(horizontal = 16.dp)) { it() } } }
+    itemsIndexed(songs, { _, song -> song.file }) { place, song ->
+        SongRow(
+            song, model.current == song.file, { menu(song) },
+            number = if (numbered) song.trackNumber.toInt() else null,
+        ) { model.play(songs, place) }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun SongRow(song: Song, current: Boolean, menu: () -> Unit, number: Int?, play: () -> Unit) = Row(
+    Modifier.fillMaxWidth().combinedClickable(onLongClick = menu, onClick = play)
+        .padding(start = 20.dp, top = 7.dp, bottom = 7.dp),
+    verticalAlignment = Alignment.CenterVertically,
+) {
+    if (number == null) Cover(song.file, Covers.SMALL, 12.dp, Modifier.size(50.dp))
+    else Text(if (number > 0) "$number" else "", Modifier.width(24.dp), Look.dim)
+    Column(Modifier.weight(1f).padding(start = 14.dp)) {
+        Line(song.title, if (current) Look.accent else Look.text, size = 16)
+        if (song.artist != "") Line(song.artist, Look.dim, size = 13)
+    }
+    if (song.liked) Icon(Icons.heart, "Liked", Modifier.padding(start = 10.dp).size(13.dp), Look.accent)
+    Text(clock(song.durationMs.toLong()), Modifier.padding(start = 10.dp), Look.dim, fontSize = 13.sp)
+    IconButton(menu) { Icon(Icons.more, "More", Modifier.size(20.dp), Look.dim) }
+}
+
+@Composable
+fun Line(text: String, color: Color, weight: FontWeight? = null, size: Int = 15) =
+    Text(text, color = color, fontSize = size.sp, fontWeight = weight, maxLines = 1, overflow = TextOverflow.Ellipsis)
+
+@Composable
+fun Empty(icon: ImageVector, title: String, hint: String) = LazyColumn(
+    // Scrolls, so that it can be pulled down.
+    Modifier.fillMaxSize().padding(32.dp), verticalArrangement = Arrangement.Center,
+    horizontalAlignment = Alignment.CenterHorizontally,
+) {
+    item { Icon(icon, null, Modifier.size(96.dp), Look.dim) }
+    item { Text(title, Modifier.padding(top = 18.dp), fontSize = 22.sp, fontWeight = FontWeight.Medium) }
+    if (hint != "") item {
+        Text(hint, Modifier.padding(top = 6.dp), Look.dim, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+    }
+}

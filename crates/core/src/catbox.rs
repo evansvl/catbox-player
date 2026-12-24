@@ -73,7 +73,7 @@ impl<F: Fn(f32)> Read for Watched<F> {
 
 impl Catbox {
     pub fn new(userhash: Userhash, endpoints: Endpoints) -> Result<Self> {
-        let http = Client::builder()
+        let http = crate::http::builder()
             .user_agent(concat!("catbox-player/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(60))

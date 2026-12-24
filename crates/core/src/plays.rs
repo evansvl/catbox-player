@@ -3,6 +3,7 @@
 //! Each device keeps one record per month and never changes those of others,
 //! so nothing is lost when two devices are used at once. Totals are sums.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
 use std::ops::AddAssign;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -10,7 +11,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::store::PLAYS;
-use crate::{FileName, Library, Result};
+use crate::{FileName, Library, Result, Track};
+
+/// The most tracks a list that makes itself has.
+const LIST_LENGTH: usize = 100;
+const MONTH: i64 = 30 * 24 * 60 * 60;
 
 /// Written as `[count, seconds, last]`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,6 +80,68 @@ impl Period {
     }
 }
 
+/// Lists that make themselves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OwnList {
+    /// Those added last come first.
+    Recent,
+    MostPlayed,
+    /// Not heard for a month, the longest first.
+    Forgotten,
+    /// Those heard last come first.
+    History,
+}
+
+/// What such lists are made from.
+pub struct Habits {
+    plays: HashMap<FileName, Plays>,
+    added: HashMap<FileName, i64>,
+    now: i64,
+}
+
+impl Habits {
+    pub fn plays(&self, track: &Track) -> Plays {
+        self.plays.get(&track.file).copied().unwrap_or_default()
+    }
+
+    fn added(&self, track: &Track) -> i64 {
+        self.added.get(&track.file).copied().unwrap_or_default()
+    }
+
+    /// Keeps and orders the tracks that belong in the list.
+    pub fn pick(&self, list: OwnList, mut tracks: Vec<Track>) -> Vec<Track> {
+        match list {
+            OwnList::Recent => tracks.sort_by_key(|t| Reverse(self.added(t))),
+            OwnList::MostPlayed => {
+                tracks.retain(|t| self.plays(t).count > 0);
+                tracks.sort_by_key(|t| Reverse((self.plays(t).count, self.plays(t).seconds)));
+            }
+            OwnList::Forgotten => {
+                // New ones have not had their chance yet.
+                let last = |t: &Track| self.plays(t).last.max(self.added(t));
+                tracks.retain(|t| last(t) < self.now - MONTH);
+                tracks.sort_by_key(last);
+            }
+            OwnList::History => {
+                tracks.retain(|t| self.plays(t).last > 0);
+                tracks.sort_by_key(|t| Reverse(self.plays(t).last));
+            }
+        }
+        tracks.truncate(LIST_LENGTH);
+        tracks
+    }
+}
+
+/// What was listened to in a period; the most played come first.
+pub struct Stats {
+    /// Includes tracks that are not in the library any more.
+    pub total: Plays,
+    pub different_tracks: usize,
+    pub tracks: Vec<(Track, Plays)>,
+    /// Everyone who takes part in a track gets all of it.
+    pub artists: Vec<(String, Plays)>,
+}
+
 type Month = BTreeMap<FileName, Plays>;
 
 impl Library {
@@ -114,6 +181,44 @@ impl Library {
         }
         Ok(total)
     }
+
+    pub fn habits(&self, tracks: &[Track]) -> Result<Habits> {
+        let added = tracks.iter().map(|t| Ok((t.file.clone(), self.added(t)?)));
+        Ok(Habits {
+            plays: self.plays(Period::AllTime)?,
+            added: added.collect::<Result<_>>()?,
+            now: now(),
+        })
+    }
+
+    pub fn stats(&self, period: Period) -> Result<Stats> {
+        let plays = self.plays(period)?;
+        let mut total = Plays::default();
+        plays.values().for_each(|p| total += *p);
+        let mut artists = HashMap::<String, (String, Plays)>::new();
+        let mut tracks = Vec::new();
+        for track in self.tracks()? {
+            let Some(plays) = plays.get(&track.file) else {
+                continue;
+            };
+            for artist in track.artists() {
+                let known = artists.entry(artist.to_lowercase());
+                known
+                    .or_insert_with(|| (artist.to_owned(), Plays::default()))
+                    .1 += *plays;
+            }
+            tracks.push((track, *plays));
+        }
+        tracks.sort_by_key(|(_, p)| Reverse((p.count, p.seconds)));
+        let mut artists: Vec<_> = artists.into_values().collect();
+        artists.sort_by(|(a, p), (b, q)| (q.count, q.seconds, a).cmp(&(p.count, p.seconds, b)));
+        Ok(Stats {
+            total,
+            different_tracks: plays.len(),
+            tracks,
+            artists,
+        })
+    }
 }
 
 /// Seconds since 1970.
@@ -147,6 +252,39 @@ fn month_of(time: i64) -> (i64, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lists_make_themselves() {
+        let names = ["a", "b", "c", "d"];
+        let file = |name: &str| -> FileName { format!("{name}.mp3").parse().unwrap() };
+        let tracks: Vec<Track> = names
+            .iter()
+            .map(|n| {
+                serde_json::from_value(serde_json::json!({
+                    "file": file(n), "title": n, "sha256": "",
+                }))
+                .unwrap()
+            })
+            .collect();
+        let day = 24 * 60 * 60;
+        let now = 1000 * day;
+        // Old and loved, old and never heard, new, old and heard yesterday.
+        let added = [100, 200, 999, 300].map(|d| d * day);
+        let added = names.iter().zip(added).map(|(n, t)| (file(n), t)).collect();
+        let plays = HashMap::from([
+            (file("a"), Plays::from((9, 900, 900 * day))),
+            (file("d"), Plays::from((2, 200, 999 * day))),
+        ]);
+        let habits = Habits { plays, added, now };
+        let list = |list| -> String {
+            let picked = habits.pick(list, tracks.clone());
+            picked.into_iter().map(|t| t.title).collect()
+        };
+        assert_eq!(list(OwnList::Recent), "cdba");
+        assert_eq!(list(OwnList::MostPlayed), "ad");
+        assert_eq!(list(OwnList::Forgotten), "ba");
+        assert_eq!(list(OwnList::History), "da");
+    }
 
     #[test]
     fn months() {

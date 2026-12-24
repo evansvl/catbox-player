@@ -6,7 +6,7 @@
 
 **Your music on [catbox.moe](https://catbox.moe), in a player that is nice to use.**
 
-Upload your songs once and listen on every computer, with playlists, lyrics and looks of your own.
+Upload your songs once and listen on every computer and Android phone, with playlists, lyrics and looks of your own.
 
 [**Download**](https://github.com/evansvl/catbox-player/releases/latest) · [Guide](https://github.com/evansvl/catbox-player/wiki/Guide) · [Report a problem](https://github.com/evansvl/catbox-player/issues/new/choose)
 
@@ -26,7 +26,7 @@ Upload your songs once and listen on every computer, with playlists, lyrics and 
 - **Remembers** what you listened to this month, this year and ever.
 - **And the small things:** mini player, full screen, sleep timer, media keys, playing on from the tray, Discord status if you want it.
 
-MP3, FLAC, Ogg Vorbis, Opus, AAC/M4A, WAV and AIFF all play.
+MP3, FLAC, Ogg Vorbis, Opus, AAC/M4A, WAV and AIFF all play. On Android, all but AIFF do.
 
 ## Get started
 
@@ -34,7 +34,7 @@ MP3, FLAC, Ogg Vorbis, Opus, AAC/M4A, WAV and AIFF all play.
 2. **Make an account** on [catbox.moe](https://catbox.moe), if you have none, and copy the `userhash` from its Manage Account page.
 3. **Paste it** into the player and drop your music on the window. That's it.
 
-For another computer, choose "Connect a device" in the menu and enter the code there.
+For another computer or your [phone](#android), choose "Connect a device" in the menu and enter the code there.
 
 > [!NOTE]
 > The installer is not signed, so Windows may warn that it does not know it. Choose "More info", then "Run anyway".
@@ -53,6 +53,16 @@ For another computer, choose "Connect a device" in the menu and enter the code t
 | Others | `.AppImage` | `chmod +x catbox-player-linux-x64.AppImage`, then open it |
 
 They need a 64-bit Intel or AMD processor. The packages also bring the [command line tool](https://github.com/evansvl/catbox-player/wiki/Command-line-tool).
+
+### Android
+
+You need Android 8 or newer on a 64-bit phone, which nearly all are.
+
+1. Open `catbox-player-android.apk` from the [releases](https://github.com/evansvl/catbox-player/releases/latest) page on the phone, and allow your browser to install apps when it asks.
+2. On your computer, choose "Connect a device" in the menu of the player.
+3. Scan the code with the phone.
+
+The phone has your library, likes, playlists, lyrics and statistics, plays in the background and keeps what you played for when you are offline. Adding music, looks and the equalizer are only on the computer for now.
 
 ## Looks
 
@@ -106,7 +116,7 @@ Catbox takes files of up to 200 MB, and a shared playlist can have up to 500 tra
 <details>
 <summary><b>What about phones?</b></summary>
 
-An Android app is planned, on the same core.
+There is an app for [Android](#android), on the same core. There is none for iPhones.
 </details>
 
 ## Learn more
