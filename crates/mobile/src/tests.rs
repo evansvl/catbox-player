@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use fake_catbox::FakeCatbox;
 
 use super::*;
@@ -59,6 +61,12 @@ fn a_phone_joins_and_plays() {
     }
     assert!(heard == bytes);
     assert_eq!(sound.read(100, 10).unwrap(), bytes[100..110]);
+    // Its last bytes are heard a moment before the file is complete.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !second.songs().unwrap()[0].on_device {
+        assert!(Instant::now() < deadline, "never saved");
+        std::thread::sleep(Duration::from_millis(5));
+    }
     sound.cancel();
 
     // Started again, it needs no network for what it has.
@@ -143,6 +151,10 @@ fn an_album_has_one_cover() {
         .unwrap()
         .unwrap();
     assert_eq!(image::image_dimensions(&kept).unwrap(), (1000, 800));
-    assert_eq!(covers::known(dir.path(), &b), Some(Some(kept)));
+    assert_eq!(covers::known(dir.path(), &b), Some(Some(kept.clone())));
     assert_eq!(covers::known(dir.path(), &single), None);
+
+    // The phone went off while it was being written.
+    std::fs::write(kept, "").unwrap();
+    assert_eq!(covers::known(dir.path(), &a), None);
 }

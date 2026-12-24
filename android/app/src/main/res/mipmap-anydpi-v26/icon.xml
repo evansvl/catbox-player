@@ -4,4 +4,5 @@
     <foreground>
         <inset android:drawable="@drawable/icon_picture" android:inset="14%" />
     </foreground>
+    <monochrome android:drawable="@drawable/icon_outline" />
 </adaptive-icon>

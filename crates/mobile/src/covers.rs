@@ -11,7 +11,8 @@ const SIZE: u32 = 1000;
 /// The picture kept for a track, `Some(None)` if it is known to have none.
 pub fn known(dir: &Path, track: &Track) -> Option<Option<PathBuf>> {
     let picture = path(dir, track);
-    if picture.is_file() {
+    // It is empty if the phone went off before it was really written.
+    if picture.metadata().is_ok_and(|file| file.len() > 0) {
         return Some(Some(picture));
     }
     missing(dir, track).is_file().then_some(None)
@@ -37,6 +38,8 @@ pub fn keep(dir: &Path, track: &Track, cover: Option<Vec<u8>>) -> std::io::Resul
         .to_rgb8()
         .save_with_format(&draft, image::ImageFormat::Jpeg)
         .map_err(std::io::Error::other)?;
+    let written = std::fs::OpenOptions::new().append(true).open(&draft)?;
+    written.sync_all()?;
     std::fs::rename(&draft, &path)?;
     Ok(Some(path))
 }

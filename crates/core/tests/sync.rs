@@ -620,13 +620,13 @@ fn a_big_track_comes_over_several_connections() {
     let cache = Cache::open(&dir).unwrap();
     fs::write(dir.join("aaaaaa.flac.part"), &data[..1000]).unwrap();
 
-    // One connection would need three seconds.
-    server.state().speed = Some(1_000_000);
+    // One connection would need six seconds.
+    server.state().speed = Some(500_000);
     let start = std::time::Instant::now();
     let path = cache.fetch(&device.catbox, &track).unwrap();
     let time = start.elapsed();
     assert!(fs::read(path).unwrap() == data, "in the right order");
-    assert!(time.as_secs_f32() < 2.0, "{time:?}");
+    assert!(time.as_secs_f32() < 4.0, "{time:?}");
     let ranges = server.state().ranges.clone();
     assert!(ranges.contains(&"bytes=1000-132071".into()), "{ranges:?}");
     assert!(ranges.len() > 4, "{ranges:?}");
