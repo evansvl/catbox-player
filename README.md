@@ -6,11 +6,13 @@
 
 **Your music on [catbox.moe](https://catbox.moe), in a player that is nice to use.**
 
-Upload your songs once and listen on every computer and Android phone, with playlists, lyrics and looks of your own.
+Upload your songs once and listen on every computer and Android phone,<br>with playlists, lyrics and looks of your own.
 
-[**Download**](https://github.com/evansvl/catbox-player/releases/latest) · [Guide](https://github.com/evansvl/catbox-player/wiki/Guide) · [Report a problem](https://github.com/evansvl/catbox-player/issues/new/choose)
+[![Latest version](https://img.shields.io/github/v/release/evansvl/catbox-player?label=version&color=f5a83d&labelColor=1f1a38)](https://github.com/evansvl/catbox-player/releases/latest) [![Windows, Linux and Android](https://img.shields.io/badge/for-Windows%20%7C%20Linux%20%7C%20Android-f5a83d?labelColor=1f1a38)](#download) [![License: GPL 3.0](https://img.shields.io/badge/license-GPL--3.0-f5a83d?labelColor=1f1a38)](LICENSE)
 
-![Albums as a grid of covers](docs/images/main.jpg)
+[**Download**](#download) · [Guide](https://github.com/evansvl/catbox-player/wiki/Guide) · [Looks](#looks) · [Report a problem](https://github.com/evansvl/catbox-player/issues/new/choose)
+
+<img src="docs/images/hero.webp" alt="Albums as a grid of covers on a computer, and a song playing on a phone">
 
 </div>
 
@@ -28,13 +30,21 @@ Upload your songs once and listen on every computer and Android phone, with play
 
 MP3, FLAC, Ogg Vorbis, Opus, AAC/M4A, WAV and AIFF all play. On Android, all but AIFF do.
 
+## Download
+
+| | Get this | Needs |
+|---|---|---|
+| **Windows** | [**Installer**](https://github.com/evansvl/catbox-player/releases/latest/download/catbox-player-setup.exe) or [zip](https://github.com/evansvl/catbox-player/releases/latest/download/catbox-player-windows-x64.zip) | Windows 10 or 11, 64-bit |
+| **Linux** | [**Package or AppImage**](#linux) | A 64-bit Intel or AMD processor |
+| **Android** | [**APK**](https://github.com/evansvl/catbox-player/releases/latest/download/catbox-player-android.apk) | Android 8 or newer, a 64-bit phone |
+
+Everything is also on the [releases](https://github.com/evansvl/catbox-player/releases/latest) page. The player tells you when there is a new version.
+
 ## Get started
 
-1. **Download** the player from the [releases](https://github.com/evansvl/catbox-player/releases/latest) page. On Windows, take `catbox-player-setup.exe`; for Linux, see [below](#linux).
-2. **Make an account** on [catbox.moe](https://catbox.moe), if you have none, and copy the `userhash` from its Manage Account page.
-3. **Paste it** into the player and drop your music on the window. That's it.
-
-For another computer or your [phone](#android), choose "Connect a device" in the menu and enter the code there.
+1. **Make an account** on [catbox.moe](https://catbox.moe), if you have none, and copy the `userhash` from its Manage Account page.
+2. **Paste it** into the player on your computer and drop your music on the window. That's it.
+3. **Add your [phone](#on-your-phone)** or another computer: choose "Connect a device" in the menu, then scan or enter the code there.
 
 > [!NOTE]
 > The installer is not signed, so Windows may warn that it does not know it. Choose "More info", then "Run anyway".
@@ -46,23 +56,32 @@ For another computer or your [phone](#android), choose "Connect a device" in the
 
 | System | File | How to install |
 |---|---|---|
-| Debian 12, Ubuntu 22.04, Mint 21 or newer | `.deb` | `sudo apt install ./catbox-player-linux-x64.deb` |
-| Fedora | `.rpm` | `sudo dnf install ./catbox-player-linux-x64.rpm` |
-| openSUSE Tumbleweed | `.rpm` | `sudo zypper install --allow-unsigned-rpm ./catbox-player-linux-x64.rpm` |
-| Arch, Manjaro | `.pkg.tar.zst` | `sudo pacman -U catbox-player-linux-x64.pkg.tar.zst` |
-| Others | `.AppImage` | `chmod +x catbox-player-linux-x64.AppImage`, then open it |
+| Debian 12, Ubuntu 22.04, Mint 21 or newer | [`.deb`](https://github.com/evansvl/catbox-player/releases/latest/download/catbox-player-linux-x64.deb) | `sudo apt install ./catbox-player-linux-x64.deb` |
+| Fedora | [`.rpm`](https://github.com/evansvl/catbox-player/releases/latest/download/catbox-player-linux-x64.rpm) | `sudo dnf install ./catbox-player-linux-x64.rpm` |
+| openSUSE Tumbleweed | [`.rpm`](https://github.com/evansvl/catbox-player/releases/latest/download/catbox-player-linux-x64.rpm) | `sudo zypper install --allow-unsigned-rpm ./catbox-player-linux-x64.rpm` |
+| Arch, Manjaro | [`.pkg.tar.zst`](https://github.com/evansvl/catbox-player/releases/latest/download/catbox-player-linux-x64.pkg.tar.zst) | `sudo pacman -U catbox-player-linux-x64.pkg.tar.zst` |
+| Others | [`.AppImage`](https://github.com/evansvl/catbox-player/releases/latest/download/catbox-player-linux-x64.AppImage) | `chmod +x catbox-player-linux-x64.AppImage`, then open it |
 
-They need a 64-bit Intel or AMD processor. The packages also bring the [command line tool](https://github.com/evansvl/catbox-player/wiki/Command-line-tool).
+The packages also bring the [command line tool](https://github.com/evansvl/catbox-player/wiki/Command-line-tool).
 
-### Android
+## On your phone
 
-You need Android 8 or newer on a 64-bit phone, which nearly all are.
+<div align="center"><img src="docs/images/phones.webp" alt="The Android app: home with mixes, a song playing, albums and listening statistics"></div>
 
-1. Open `catbox-player-android.apk` from the [releases](https://github.com/evansvl/catbox-player/releases/latest) page on the phone, and allow your browser to install apps when it asks.
+The Android app has the same library as your computer, with your likes, playlists, lyrics and statistics.
+
+- **A home of your own.** What you added, what you keep coming back to, what you forgot, and mixes that are new every day.
+- **Plays in the background**, with controls on the lock screen and on your headphones.
+- **Works offline** for everything you have played.
+- **Fits in.** With themed icons turned on, Android 13 and newer give the icon the colors of your wallpaper.
+
+Adding music, looks and the equalizer are only on the computer for now.
+
+### Install on Android
+
+1. Open the [APK](https://github.com/evansvl/catbox-player/releases/latest/download/catbox-player-android.apk) on the phone, and allow your browser to install apps when it asks.
 2. On your computer, choose "Connect a device" in the menu of the player.
 3. Scan the code with the phone.
-
-The phone has your library, likes, playlists, lyrics and statistics, plays in the background and keeps what you played for when you are offline. Adding music, looks and the equalizer are only on the computer for now.
 
 ## Looks
 
@@ -78,11 +97,11 @@ There are also Gold, Catppuccin, Dracula, Gruvbox, Nord and more. Every look is 
 
 ![The full screen with a big cover and lyrics](docs/images/full-screen.jpg)
 
-![The track list with lyrics beside it](docs/images/lyrics.jpg)
+| Lyrics beside the list | Search |
+|:---:|:---:|
+| ![The track list with lyrics beside it](docs/images/lyrics.jpg) | ![Searching the library](docs/images/search.jpg) |
 
-![Searching the library](docs/images/search.jpg)
-
-<div align="center"><img src="docs/images/mini.jpg" alt="The mini player"></div>
+<div align="center"><img src="docs/images/mini.jpg" alt="The mini player"><br>The mini player stays above other windows.</div>
 
 ## Questions
 
@@ -116,7 +135,7 @@ Catbox takes files of up to 200 MB, and a shared playlist can have up to 500 tra
 <details>
 <summary><b>What about phones?</b></summary>
 
-There is an app for [Android](#android), on the same core. There is none for iPhones.
+There is an app for [Android](#on-your-phone). There is none for iPhones.
 </details>
 
 ## Learn more
