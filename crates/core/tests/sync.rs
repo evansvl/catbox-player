@@ -282,7 +282,11 @@ fn recovers_from_a_failure_at_every_step() {
             let server = FakeCatbox::start(HASH);
             let (mut a, mut b, account) = pair(&server);
             a.upload(1);
-            server.state().failing.push(Failure { reqtype, applied });
+            server.state().failing.push(Failure {
+                reqtype,
+                applied,
+                silent: false,
+            });
             let _ = a.library.sync(&account, &a.catbox);
             assert!(server.state().failing.is_empty(), "{case}");
 
@@ -294,6 +298,54 @@ fn recovers_from_a_failure_at_every_step() {
             assert_eq!(snapshots(&server, &account).len(), 1, "{case}");
         }
     }
+}
+
+/// Catbox sometimes takes an upload and answers 200 with nothing.
+#[test]
+fn an_empty_answer_is_temporary() {
+    for applied in [false, true] {
+        let server = FakeCatbox::start(HASH);
+        let (mut a, mut b, account) = pair(&server);
+        a.upload(1);
+        server.state().failing.push(Failure {
+            reqtype: "fileupload",
+            applied,
+            silent: true,
+        });
+        let error = a.library.sync(&account, &a.catbox).unwrap_err();
+        assert!(matches!(error, Error::NoAnswer), "{error}");
+        assert!(error.is_transient());
+
+        a.sync(&account);
+        b.sync(&account);
+        assert_eq!(b.files(), a.files());
+        assert_eq!(b.files().len(), 1);
+    }
+}
+
+/// When it is short of space, catbox may give an address with nothing there.
+#[test]
+fn a_blank_upload_replaces_nothing() {
+    let server = FakeCatbox::start(HASH);
+    let (mut a, mut b, account) = pair(&server);
+    let before = snapshots(&server, &account);
+
+    server.state().blank = 1;
+    let path = a.wav(1);
+    let error = a.library.upload(&path, &a.catbox).unwrap_err();
+    assert!(matches!(error, Error::NotKept), "{error}");
+    assert!(a.files().is_empty());
+
+    a.upload(1);
+    server.state().blank = 1;
+    let error = a.library.sync(&account, &a.catbox).unwrap_err();
+    assert!(matches!(error, Error::NotKept), "{error}");
+    assert_eq!(snapshots(&server, &account), before);
+
+    a.sync(&account);
+    b.sync(&account);
+    assert_eq!(b.files(), a.files());
+    assert_eq!(b.files().len(), 1);
 }
 
 #[test]
@@ -360,6 +412,7 @@ fn downloads_resume_and_are_verified() {
     let cache = Cache::open(&dir).unwrap();
     let part = dir.join(format!("{}.part", track.file));
 
+    server.state().ranges.clear();
     fs::write(&part, &wav(1)[..5000]).unwrap();
     let path = cache.fetch(&a.catbox, &track).unwrap();
     assert_eq!(fs::read(&path).unwrap(), wav(1));

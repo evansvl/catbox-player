@@ -51,6 +51,9 @@ pub enum Update {
     /// How far along the work of the last status is, from 0 to 1.
     Progress(f32),
     Failed(String),
+    Synced,
+    /// Changes could not be exchanged now, and why. It is worth trying again.
+    NotSynced(String),
     /// The address of a playlist that is public now.
     Shared(String),
     /// Work on an [`Import`] is over, well or not.
@@ -132,7 +135,15 @@ impl Worker {
                 (self.notify)(Update::LibraryChanged);
                 self.status("Device connected");
             }
-            Job::Sync => self.sync()?,
+            Job::Sync => match self.sync() {
+                Err(error) if is_transient(&error) => {
+                    (self.notify)(Update::NotSynced(error.to_string()));
+                }
+                result => {
+                    result?;
+                    (self.notify)(Update::Synced);
+                }
+            },
             Job::Upload(paths) => self.upload(paths)?,
             Job::Import(import) => {
                 let result = self.import(import);
@@ -375,6 +386,12 @@ impl Worker {
     fn status(&self, text: &str) {
         (self.notify)(Update::Status(text.to_owned()));
     }
+}
+
+fn is_transient(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<catbox_core::Error>()
+        .is_some_and(catbox_core::Error::is_transient)
 }
 
 /// Audio files under `path`, in name order. Unreadable folders are skipped.

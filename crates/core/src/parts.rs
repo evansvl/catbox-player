@@ -8,8 +8,8 @@ use std::thread;
 use std::time::Duration;
 
 use reqwest::StatusCode;
-use reqwest::header::CONTENT_RANGE;
 
+use crate::catbox::whole_size;
 use crate::{Catbox, Error, FileName, Result};
 
 const CONNECTIONS: usize = 4;
@@ -170,11 +170,7 @@ fn receive_some(
     received: &mut u64,
 ) -> Result<()> {
     let mut response = catbox.open_part(file, start + *received, start + length)?;
-    let total = response
-        .headers()
-        .get(CONTENT_RANGE)
-        .and_then(|range| range.to_str().ok()?.rsplit_once('/')?.1.parse().ok());
-    if response.status() != StatusCode::PARTIAL_CONTENT || total != Some(size) {
+    if response.status() != StatusCode::PARTIAL_CONTENT || whole_size(&response) != Some(size) {
         return Err(Error::UnexpectedResponse(format!("no part of {file}")));
     }
     let mut buffer = vec![0; 16 * 1024];

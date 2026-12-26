@@ -19,8 +19,11 @@ pub struct State {
     pub ranges: Vec<String>,
     /// Bytes a second that each connection gets of a file, if limited.
     pub speed: Option<usize>,
-    /// Request types that answer 503, while the request may still be applied.
+    /// Request types that do not answer as they should, while the request may
+    /// still be applied.
     pub failing: Vec<Failure>,
+    /// How many of the next uploads get an address with an empty file.
+    pub blank: usize,
     counter: u32,
 }
 
@@ -28,6 +31,9 @@ pub struct Failure {
     pub reqtype: &'static str,
     /// Whether the server does the work before failing to answer.
     pub applied: bool,
+    /// Whether it says 200 and nothing else, as catbox does at times, instead
+    /// of 503.
+    pub silent: bool,
 }
 
 pub struct FakeCatbox {
@@ -174,18 +180,21 @@ fn api(
         .iter()
         .position(|f| f.reqtype == reqtype)
         .map(|i| state.failing.remove(i));
-    if failure.as_ref().is_some_and(|f| !f.applied) {
-        return (503, "unavailable".into());
+    let failed = failure.as_ref().map(|f| match f.silent {
+        true => (200, String::new()),
+        false => (503, "unavailable".into()),
+    });
+    if let Some(failed) = &failed
+        && failure.is_some_and(|f| !f.applied)
+    {
+        return failed.clone();
     }
     let answer = if text("userhash") != userhash {
         (412, "Invalid userhash.".into())
     } else {
         apply(state, url, &reqtype, &text("short"), &files, fields)
     };
-    match failure {
-        Some(_) => (503, "unavailable".into()),
-        None => answer,
-    }
+    failed.unwrap_or(answer)
 }
 
 fn apply(
@@ -207,9 +216,12 @@ fn apply(
                 .to_owned();
             state.counter += 1;
             let name = format!("f{:05}.{extension}", state.counter);
-            state
-                .files
-                .insert(name.clone(), fields["fileToUpload"].clone());
+            let mut data = fields["fileToUpload"].clone();
+            if state.blank > 0 {
+                state.blank -= 1;
+                data.clear();
+            }
+            state.files.insert(name.clone(), data);
             (200, format!("{url}/{name}"))
         }
         "deletefiles" => {

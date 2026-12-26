@@ -65,6 +65,8 @@ static CACHE_LIMIT: AtomicU64 = AtomicU64::new(CACHE_LIMITS[USUAL_CACHE_LIMIT].1
 /// Quiet time after an edit before it is sent, so that a series goes at once.
 const SYNC_DELAY: Duration = Duration::from_secs(5);
 const SYNC_INTERVAL: Duration = Duration::from_secs(10 * 60);
+/// Time before a failed sync is tried again; doubles with each failure.
+const SYNC_AGAIN: Duration = Duration::from_secs(60);
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
 /// Lyrics are lit slightly early, as the eye needs a moment to find them.
 const LYRICS_LEAD: Duration = Duration::from_millis(200);
@@ -195,6 +197,8 @@ pub struct App {
     look_check: Timer,
     sync_soon: Timer,
     sync_regularly: Timer,
+    /// How many times in a row it did not work.
+    sync_failures: Cell<u32>,
     progress: Timer,
 }
 
@@ -281,6 +285,7 @@ pub fn run(dir: &Path, endpoints: Endpoints, hidden: bool) -> Result<()> {
         look_check: Timer::default(),
         sync_soon: Timer::default(),
         sync_regularly: Timer::default(),
+        sync_failures: Cell::new(0),
         progress: Timer::default(),
         windows,
         tray,
@@ -1197,13 +1202,30 @@ impl App {
     }
 
     fn sync_later(self: &Rc<Self>) {
+        self.sync_after(SYNC_DELAY);
+    }
+
+    fn sync_after(self: &Rc<Self>, delay: Duration) {
         let weak = Rc::downgrade(self);
         self.sync_soon
-            .start(slint::TimerMode::SingleShot, SYNC_DELAY, move || {
+            .start(slint::TimerMode::SingleShot, delay, move || {
                 if let Some(app) = weak.upgrade() {
                     app.sync_now();
                 }
             });
+    }
+
+    fn on_not_synced(self: &Rc<Self>, reason: &str) {
+        self.ui.set_busy(false);
+        self.show_status(&format!("Not synced yet: {reason}"), false);
+        let failures = self.sync_failures.get();
+        self.sync_failures.set(failures.saturating_add(1));
+        let delay = SYNC_AGAIN.saturating_mul(1 << failures.min(8));
+        // After that the regular one is soon enough. An edit made meanwhile
+        // has its own, sooner.
+        if delay < SYNC_INTERVAL && !self.sync_soon.running() {
+            self.sync_after(delay);
+        }
     }
 
     fn sync_now(self: &Rc<Self>) {
@@ -1377,6 +1399,8 @@ impl App {
                 self.show_status(&text, false);
                 self.follow_import(&text, false);
             }
+            Update::Synced => self.sync_failures.set(0),
+            Update::NotSynced(reason) => self.on_not_synced(&reason),
             Update::Failed(text) => {
                 self.ui.set_busy(false);
                 self.show_status(&text, true);

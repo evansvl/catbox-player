@@ -8,7 +8,7 @@ use std::time::Duration;
 use reqwest::StatusCode;
 use reqwest::blocking::multipart::{Form, Part};
 use reqwest::blocking::{Client, Response};
-use reqwest::header::RANGE;
+use reqwest::header::{CONTENT_RANGE, RANGE};
 
 use crate::account::validate_album;
 use crate::{Error, FileName, Result, Userhash};
@@ -16,6 +16,8 @@ use crate::{Error, FileName, Result, Userhash};
 /// Catbox rejects bigger files.
 pub const MAX_FILE_SIZE: u64 = 200 * 1024 * 1024;
 const GET_ATTEMPTS: u32 = 3;
+/// Pauses before looking whether an uploaded file is there, in milliseconds.
+const LOOK_AFTER: [u64; 3] = [0, 1000, 3000];
 /// Slowest connection an upload is still allowed to finish on, bytes/s.
 const MIN_SPEED: u64 = 16 * 1024;
 
@@ -127,11 +129,34 @@ impl Catbox {
             .part("fileToUpload", part.file_name(upload_name.to_owned()));
         let timeout = Duration::from_secs(60 + size / MIN_SPEED);
         let answer = self.call(form, timeout)?;
-        answer
+        let file = answer
             .strip_prefix(&self.endpoints.files)
             .and_then(|rest| rest.strip_prefix('/'))
             .and_then(|name| name.parse().ok())
-            .ok_or_else(|| Error::UnexpectedResponse(excerpt(&answer)))
+            .ok_or_else(|| unexpected(&answer))?;
+        // When catbox is short of space, there may be nothing at the address.
+        for pause in LOOK_AFTER {
+            sleep(Duration::from_millis(pause));
+            if self.is_kept(&file, size) {
+                return Ok(file);
+            }
+        }
+        // Not deleted: it could be an older file of the same contents that
+        // catbox only fails to serve now.
+        Err(Error::NotKept)
+    }
+
+    /// Whether all of a file is there. Yes, if that cannot be found out.
+    fn is_kept(&self, file: &FileName, size: u64) -> bool {
+        match self.open_part(file, 0, 1) {
+            Ok(response) => match response.status() {
+                StatusCode::PARTIAL_CONTENT => whole_size(&response).is_none_or(|n| n == size),
+                _ => response.content_length().is_none_or(|n| n == size),
+            },
+            Err(Error::NotFound(_)) => false,
+            Err(Error::Rejected { status, .. }) => status != StatusCode::RANGE_NOT_SATISFIABLE,
+            Err(_) => true,
+        }
     }
 
     pub fn delete_file(&self, file: &FileName) -> Result<()> {
@@ -152,7 +177,7 @@ impl Catbox {
             .text("desc", description.to_owned())
             .text("files", names(files));
         let answer = self.call_default(form)?;
-        parse_album_url(&answer).ok_or_else(|| Error::UnexpectedResponse(excerpt(&answer)))
+        parse_album_url(&answer).ok_or_else(|| unexpected(&answer))
     }
 
     /// The public page of an album.
@@ -310,6 +335,12 @@ impl Catbox {
     }
 }
 
+/// The size of a file that a part was asked of.
+pub(crate) fn whole_size(response: &Response) -> Option<u64> {
+    let range = response.headers().get(CONTENT_RANGE)?.to_str().ok()?;
+    range.rsplit_once('/')?.1.parse().ok()
+}
+
 fn is_temporary(status: StatusCode) -> bool {
     status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS
 }
@@ -324,6 +355,13 @@ fn retrying<T>(mut attempt: impl FnMut() -> Result<T>) -> Result<T> {
             }
             result => return result,
         }
+    }
+}
+
+fn unexpected(answer: &str) -> Error {
+    match answer.trim() {
+        "" => Error::NoAnswer,
+        answer => Error::UnexpectedResponse(excerpt(answer)),
     }
 }
 

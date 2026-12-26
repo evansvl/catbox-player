@@ -15,6 +15,12 @@ pub enum Error {
     Rejected { status: u16, message: String },
     #[error("catbox is temporarily unavailable ({0})")]
     Unavailable(u16),
+    /// Catbox said that all is well and nothing else. It may have done the work.
+    #[error("catbox gave an empty answer")]
+    NoAnswer,
+    /// It gave an address with nothing, or not all, behind it.
+    #[error("catbox did not keep the file")]
+    NotKept,
     #[error("unexpected answer from catbox: {0}")]
     UnexpectedResponse(String),
     #[error("{0}")]
@@ -54,10 +60,15 @@ impl Error {
         }
     }
 
-    pub(crate) fn is_transient(&self) -> bool {
+    /// Whether the same request may well work a little later.
+    pub fn is_transient(&self) -> bool {
         matches!(
             self,
-            Error::Network(_) | Error::Interrupted(_) | Error::Unavailable(_)
+            Error::Network(_)
+                | Error::Interrupted(_)
+                | Error::Unavailable(_)
+                | Error::NoAnswer
+                | Error::NotKept
         )
     }
 }
