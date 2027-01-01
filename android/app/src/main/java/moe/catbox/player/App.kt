@@ -33,12 +33,17 @@ class App : Application() {
         if (left.isNotEmpty()) thread { left.forEach(File::deleteRecursively) }
     }
 
-    /** How much room music may take now. Looks at the disk. */
+    /** How much room music may take now. Playlists that are kept come on top of the limit. Looks at the disk. */
     fun room(): Long {
-        if (!settings.offline) return settings.cacheLimit
+        if (!settings.offline) return settings.cacheLimit + kept().bytes.toLong()
         val free = filesDir.usableSpace - Offline.SPARE
         return (core.cacheUsed().toLong() + free).coerceAtLeast(settings.cacheLimit)
     }
+
+    /** Deletes what there is no room for, but neither `playing` nor playlists that are kept. */
+    fun trim(playing: List<String>) = core.trimCache(room().toULong(), playing + kept().files)
+
+    private fun kept() = core.kept(settings.keptLists.toList())
 
     /** Builds for testing can be pointed at the server of the tests. */
     private fun testServer(): String? {

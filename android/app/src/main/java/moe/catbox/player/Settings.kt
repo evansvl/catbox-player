@@ -26,6 +26,8 @@ class Settings(context: Context) {
     var cacheLimit by keep("cache_limit", 2_500_000_000, String::toLong)
     /** Keep all music on this phone. */
     var offline by keep("offline", false, String::toBoolean)
+    /** Playlists to keep on it, by id, if not all music is. */
+    var keptLists by keepWords("kept_lists")
     /** Get it over mobile data too. */
     var offlineMobile by keep("offline_mobile", false, String::toBoolean)
     var leveling by keep("leveling", Leveling.OFF, Leveling::valueOf)
@@ -36,13 +38,15 @@ class Settings(context: Context) {
     var equalizer by keep("equalizer", false, String::toBoolean)
     var bands by keep("bands", List(10) { 0f }, { it.joinToString(" ") }) { text -> text.split(' ').map(String::toFloat) }
     /** Shared playlists whose public pages have to be brought up to date. */
-    var stalePages by keep("stale_pages", emptySet<String>(), { it.joinToString(" ") }) { text ->
-        text.split(' ').filter { it != "" }.toSet()
-    }
+    var stalePages by keepWords("stale_pages")
     var songs by keepShown("songs", Shown(By.Artist))
     var albums by keepShown("albums", Shown(By.Artist))
     var artists by keepShown("artists", Shown(By.Name, grid = false))
     var playlists by keepShown("playlists", Shown(By.Name))
+
+    private fun keepWords(name: String) = keep(name, emptySet<String>(), { it.joinToString(" ") }) { text ->
+        text.split(' ').filter { it != "" }.toSet()
+    }
 
     private fun keepShown(name: String, start: Shown) =
         keep(name, start, { "${it.by} ${it.turned} ${it.grid}" }) { text ->

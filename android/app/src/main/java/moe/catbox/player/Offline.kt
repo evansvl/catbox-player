@@ -33,10 +33,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import uniffi.catbox_mobile.Missing
 
-/** Keeps all music of the library on this phone, if the user wants that. */
+/** Keeps all music of the library on this phone, or some playlists, if the user wants that. */
 class Offline(private val app: App) {
     sealed interface State {
         data object Looking : State
@@ -53,6 +55,8 @@ class Offline(private val app: App) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val net = MutableStateFlow(Net.None)
     private val asked = MutableStateFlow(0)
+    /** Held while songs are downloaded. */
+    private val pass = Mutex()
     /** When each song last failed to come, counted in failures. */
     private val failures = mutableMapOf<String, Int>()
     private var lastFailure = 0
@@ -85,11 +89,20 @@ class Offline(private val app: App) {
             }
         )
         scope.launch {
-            val wanted = snapshotFlow { app.settings.offline to app.settings.offlineMobile }
-            combine(wanted, net, app.sync.changed, asked) { how, net, _, _ -> how to net }
-                .collectLatest { (how, net) -> if (how.first) keep(how.second, net) }
+            val wanted = snapshotFlow {
+                Wanted(app.settings.offline, app.settings.keptLists, app.settings.offlineMobile)
+            }
+            combine(wanted, net, app.sync.changed, asked) { wanted, net, _, _ -> wanted to net }
+                .collectLatest { (wanted, net) -> if (wanted.any) pass.withLock { keep(wanted, net) } }
         }
     }
+
+    private data class Wanted(val all: Boolean, val lists: Set<String>, val mobile: Boolean) {
+        val any get() = all || lists.isNotEmpty()
+    }
+
+    /** Whether anything is to be kept. */
+    val on get() = app.settings.offline || app.settings.keptLists.isNotEmpty()
 
     @Suppress("DEPRECATION") // The others need a callback for each network.
     private fun goesOverFree(manager: ConnectivityManager, vpn: NetworkCapabilities): Boolean {
@@ -105,11 +118,14 @@ class Offline(private val app: App) {
         asked.value++
     }
 
-    private suspend fun keep(mobile: Boolean, net: Net) {
+    /** Does something once what goes on has stopped. Change what is wanted first. */
+    suspend fun afterPass(work: suspend () -> Unit) = pass.withLock { work() }
+
+    private suspend fun keep(wanted: Wanted, net: Net) {
         if (!app.account.exists()) return
         try {
             while (true) {
-                val reason = downloadAll(mobile, net) ?: return
+                val reason = downloadAll(wanted, net) ?: return
                 // Something did not come, perhaps only this time.
                 val left = (state as? State.Going)?.let { it.count - it.here } ?: 0
                 state = State.Failed(left, reason)
@@ -122,19 +138,20 @@ class Offline(private val app: App) {
     }
 
     /** Returns why some songs did not come, if the others did. */
-    private suspend fun downloadAll(mobile: Boolean, net: Net): String? {
+    private suspend fun downloadAll(wanted: Wanted, net: Net): String? {
         val (missing, count) = withContext(Dispatchers.IO) {
             runCatching {
-                val missing = app.core.missing()
+                val found = if (wanted.all) app.core.missing() to app.core.songs().size
+                else app.core.kept(wanted.lists.toList()).let { it.missing to it.files.size }
                 app.core.forgetRemoved()
-                missing to app.core.songs().size
+                found
             }
         }.getOrElse { return it.message.orEmpty() }
         if (missing.isEmpty()) {
             state = State.Done(count)
             return null
         }
-        if (net == Net.None || net == Net.Metered && !mobile) {
+        if (net == Net.None || net == Net.Metered && !wanted.mobile) {
             state = State.Waiting(missing.size, net == Net.Metered)
             return null
         }
@@ -214,7 +231,7 @@ class OfflineService : Service() {
             var lull: Job? = null
             var here = -1
             var until = 0L
-            snapshotFlow { app.offline.state.takeIf { app.settings.offline } }.collect { state ->
+            snapshotFlow { app.offline.state.takeIf { app.offline.on } }.collect { state ->
                 if (state == null || state is Offline.State.Done || state is Offline.State.Full) return@collect stopSelf()
                 if (state is Offline.State.Going) {
                     lull?.cancel()

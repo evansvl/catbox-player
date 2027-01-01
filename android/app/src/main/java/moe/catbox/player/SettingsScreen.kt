@@ -63,6 +63,7 @@ fun SettingsScreen(model: PlayerModel) = Page("Settings", model.places::back) {
     var choosing by remember { mutableStateOf(false) }
     var clearing by remember { mutableStateOf(false) }
     val offline = App.instance.offline
+    val lists = model.playlists.count { it.id in settings.keptLists }
     LaunchedEffect(offline.state, settings.offline) { used = model.cacheUsed() }
 
     Group("Lyrics") {
@@ -92,19 +93,27 @@ fun SettingsScreen(model: PlayerModel) = Page("Settings", model.places::back) {
     Group("Storage") {
         Entry(
             Icons.storage, "Listen offline",
-            if (settings.offline) tell(offline.state) else "Keep all your music on this phone",
+            when {
+                settings.offline -> tell(offline.state)
+                lists == 0 -> "Keep all your music on this phone"
+                else -> "Keep all your music on this phone, not just ${count(lists, "playlist")}"
+            },
             turn,
         ) { Switch(settings.offline, { turn() }) }
         HorizontalDivider(Modifier.padding(start = 78.dp), color = Look.line)
-        if (settings.offline) {
+        if (offline.on) {
             Entry(
-                Icons.phone, "Use mobile data", "Download it all without Wi-Fi too",
+                Icons.phone, "Use mobile data", "Download music without Wi-Fi too",
                 { settings.offlineMobile = !settings.offlineMobile },
             ) { Switch(settings.offlineMobile, { settings.offlineMobile = it }) }
             HorizontalDivider(Modifier.padding(start = 78.dp), color = Look.line)
         }
         val taken = used?.let {
-            if (settings.offline) "${space(it)} used, as much as it takes" else "${space(it)} of ${space(settings.cacheLimit)} used"
+            when {
+                settings.offline -> "${space(it)} used, as much as it takes"
+                lists == 0 -> "${space(it)} of ${space(settings.cacheLimit)} used"
+                else -> "${space(it)} used. ${space(settings.cacheLimit)} at most, besides downloaded playlists"
+            }
         }.orEmpty()
         Entry(Icons.note, "Space for music", taken, { if (!settings.offline) choosing = true })
         HorizontalDivider(Modifier.padding(start = 78.dp), color = Look.line)
@@ -155,7 +164,7 @@ fun SettingsScreen(model: PlayerModel) = Page("Settings", model.places::back) {
     )
     if (stopping) Question(
         "Stop listening offline?",
-        "Only ${space(settings.cacheLimit)} of music stays on this phone. The rest is deleted, and plays over the internet.", "Stop",
+        "Only ${space(settings.cacheLimit)} of music stays on this phone${if (lists > 0) ", besides downloaded playlists" else ""}. The rest is deleted, and plays over the internet.", "Stop",
         { stopping = false },
     ) {
         scope.launch {
@@ -165,7 +174,8 @@ fun SettingsScreen(model: PlayerModel) = Page("Settings", model.places::back) {
     }
     if (clearing) Question(
         "Delete downloaded music?", "It stays on catbox, but without internet it will not play." +
-            if (settings.offline) " This also turns off listening offline." else "", "Delete",
+            (if (settings.offline) " This also turns off listening offline." else "") +
+            if (lists > 0) " Your playlists are no longer kept here either." else "", "Delete",
         { clearing = false },
     ) {
         scope.launch {

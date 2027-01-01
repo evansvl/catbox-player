@@ -24,8 +24,11 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
@@ -36,6 +39,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -54,6 +58,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -344,31 +349,163 @@ fun PlaceScreen(model: PlayerModel, place: Place, menu: (Song) -> Unit) = Column
     if (songs.isEmpty()) return@Column when (place) {
         is Place.List -> Empty(Icons.history, "Nothing here yet", "This list makes itself while you listen")
         Place.Liked -> Empty(Icons.heart, "Nothing here yet", "Tap the heart of a song you like")
-        else -> Empty(Icons.playlist, "Nothing here yet", "Add songs from their menu")
+        else -> Empty(Icons.playlist, "Nothing here yet", "") {
+            list?.let { Button({ places.open(Place.Fill(it.id)) }) { Text("Add songs") } }
+        }
     }
     Songs(model, songs, menu, numbered = place is Place.Album, list = list) {
-        Row(Modifier.padding(start = 4.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            val rounding = if (place is Place.Artist) 62.dp else 24.dp
-            Cover(songs[0].file, Covers.TILE, rounding, Modifier.size(124.dp))
-            Column(Modifier.padding(start = 18.dp)) {
-                if (place is Place.Album && place.artist != "") {
-                    Text(
-                        place.artist, Modifier.clickable { places.open(Place.Artist(place.artist)) },
-                        maxLines = 2, overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                val length = songs.sumOf { it.durationMs.toLong() }
-                Line("${count(songs.size, "track")} · ${clock(length)}", Look.dim, size = 14)
-                Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button({ model.play(songs, 0) }) { Icon(Icons.play, "Play", Modifier.size(20.dp)) }
-                    OutlinedButton({ model.playShuffled(songs) }) {
-                        Icon(Icons.shuffle, "Shuffle", Modifier.size(20.dp))
+        Column {
+            Row(Modifier.padding(start = 4.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                val rounding = if (place is Place.Artist) 62.dp else 24.dp
+                Cover(songs[0].file, Covers.TILE, rounding, Modifier.size(124.dp))
+                Column(Modifier.padding(start = 18.dp)) {
+                    if (place is Place.Album && place.artist != "") {
+                        Text(
+                            place.artist, Modifier.clickable { places.open(Place.Artist(place.artist)) },
+                            maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    val length = songs.sumOf { it.durationMs.toLong() }
+                    Line("${count(songs.size, "track")} · ${clock(length)}", Look.dim, size = 14)
+                    Spacer(Modifier.height(12.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button({ model.play(songs, 0) }) { Icon(Icons.play, "Play", Modifier.size(20.dp)) }
+                        OutlinedButton({ model.playShuffled(songs) }) {
+                            Icon(Icons.shuffle, "Shuffle", Modifier.size(20.dp))
+                        }
                     }
                 }
             }
+            list?.let { PlaylistButtons(model, it, songs.size) }
         }
     }
+}
+
+/** For adding songs, and for having them without internet. */
+@Composable
+private fun PlaylistButtons(model: PlayerModel, list: SongList, count: Int) = Column(Modifier.padding(bottom = 8.dp)) {
+    val settings = model.settings
+    val state = App.instance.offline.state
+    val kept = settings.offline || list.id in settings.keptLists
+    var missing by remember(list.id) { mutableStateOf<Int?>(null) }
+    var forgetting by remember { mutableStateOf(false) }
+    LaunchedEffect(state, list.files, kept) { missing = if (kept) model.missing(list) else null }
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        OutlinedButton({ model.places.open(Place.Fill(list.id)) }, Modifier.weight(1f)) {
+            Icon(Icons.plus, null, Modifier.size(18.dp))
+            Text("Add songs", Modifier.padding(start = 8.dp), maxLines = 1)
+        }
+        // With all music kept, there is nothing to choose.
+        if (!settings.offline) OutlinedButton(
+            { if (kept) forgetting = true else model.keep(list) }, Modifier.weight(1f),
+            contentPadding = PaddingValues(horizontal = 12.dp),
+        ) {
+            Icon(Icons.storage, null, Modifier.size(18.dp), if (kept) Look.accent else Look.text)
+            val text = when {
+                !kept -> "Download"
+                missing == 0 -> "Downloaded"
+                (missing ?: 0) > 0 && state is Offline.State.Going -> "Downloading"
+                // It waits, or is not known yet.
+                else -> "Kept offline"
+            }
+            Text(text, Modifier.padding(start = 8.dp), maxLines = 1)
+        }
+    }
+    val left = missing ?: 0
+    if (left > 0) {
+        Text(tell(state, left, count), Modifier.padding(4.dp, 8.dp, 4.dp, 0.dp), Look.dim, fontSize = 13.sp)
+        if (state is Offline.State.Waiting && state.forWifi) {
+            TextButton({ settings.offlineMobile = true }) { Text("Use mobile data") }
+        }
+    }
+    if (forgetting) ForgetQuestion(model, list) { forgetting = false }
+}
+
+/** How far a playlist is of which `left` songs are missing. */
+private fun tell(state: Offline.State, left: Int, count: Int) = when (state) {
+    is Offline.State.Waiting -> "Waiting for ${if (state.forWifi) "Wi-Fi" else "a network"}. Missing: ${count(left, "song")}"
+    is Offline.State.Full -> "There is no room left on this phone. Missing: ${count(left, "song")}"
+    is Offline.State.Failed -> "Missing: ${count(left, "song")}. It is tried again later. ${state.reason}"
+    else -> "${count - left} of ${count(count, "song")} are here"
+}
+
+/** Lets the user choose what to add to a playlist. */
+@Composable
+fun FillScreen(model: PlayerModel, id: String) = Column(Modifier.imePadding()) {
+    val list = model.playlists.find { it.id == id }
+    var query by rememberSaveable { mutableStateOf("") }
+    var chosen by rememberSaveable { mutableStateOf(emptyList<String>()) }
+    var found by remember { mutableStateOf<List<Song>?>(null) }
+    val scroll = rememberLazyListState()
+    var shown by rememberSaveable { mutableStateOf("") }
+    LaunchedEffect(query, model.songs) {
+        found = if (query.isBlank()) null else model.search(query)
+        if (query != shown) scroll.requestScrollToItem(0)
+        shown = query
+    }
+    Title(list?.let { "Add to ${it.name}" }.orEmpty(), model.places::back)
+    SearchField(query, { query = it }) { Icon(Icons.search, null, Modifier.padding(12.dp).size(24.dp), Look.dim) }
+    val songs = found ?: model.songs
+    val there = remember(list) { list?.files.orEmpty().toSet() }
+    val new = songs.map { it.file }.filter { it !in there }
+    if (found != null && new.size > 1) {
+        val all = chosen.containsAll(new)
+        TextButton({ chosen = if (all) chosen - new.toSet() else (chosen + new).distinct() }, Modifier.padding(start = 8.dp)) {
+            Text(if (all) "Choose none of these" else "Choose all ${new.size}")
+        }
+    }
+    if (songs.isEmpty()) Box(Modifier.weight(1f)) {
+        if (query.isBlank()) Empty(Icons.note, "No music yet", "") else Empty(Icons.search, "Nothing found", "Try fewer or other words")
+    }
+    else LazyColumn(Modifier.weight(1f).fillMaxWidth(), scroll) {
+        items(songs, { it.file }) { song ->
+            val has = song.file in there
+            val on = has || song.file in chosen
+            val turn = { chosen = if (on) chosen - song.file else chosen + song.file }
+            Row(
+                Modifier.fillMaxWidth().toggleable(on, !has, Role.Checkbox) { turn() }
+                    .background(if (on && !has) Look.accent.copy(alpha = 0.14f) else Color.Transparent)
+                    .padding(20.dp, 7.dp, 8.dp, 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Cover(song.file, Covers.SMALL, 12.dp, Modifier.size(50.dp))
+                Column(Modifier.weight(1f).padding(start = 14.dp)) {
+                    Line(song.title, if (has) Look.dim else Look.text, size = 16)
+                    Line(if (has) "Already in the playlist" else song.artist, Look.dim, size = 13)
+                }
+                Checkbox(on, null, Modifier.padding(12.dp), enabled = !has)
+            }
+        }
+    }
+    // In the order they were chosen. Another device may have added some meanwhile, or removed them.
+    val adding = model.known(chosen).filter { it.file !in there }
+    Button(
+        {
+            list?.let { model.addTo(it, adding) }
+            model.places.back()
+        },
+        Modifier.fillMaxWidth().padding(20.dp, 10.dp), enabled = list != null && adding.isNotEmpty(),
+    ) { Text(if (adding.isEmpty()) "Choose songs to add" else "Add ${count(adding.size, "song")}") }
+}
+
+@Composable
+private fun SearchField(
+    query: String, change: (String) -> Unit, modifier: Modifier = Modifier, start: @Composable () -> Unit,
+) = Row(
+    Modifier.fillMaxWidth().padding(16.dp, 8.dp).height(56.dp).clip(Look.pill).background(Look.raised)
+        .padding(horizontal = 6.dp),
+    verticalAlignment = Alignment.CenterVertically,
+) {
+    start()
+    TextField(
+        query, change, modifier.weight(1f),
+        placeholder = { Text("Title, artist, album or genre", maxLines = 1) }, singleLine = true,
+        colors = TextFieldDefaults.colors(
+            focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
+            focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
+        ),
+    )
+    if (query != "") IconButton({ change("") }) { Icon(Icons.close, "Clear", Modifier.size(20.dp)) }
 }
 
 @Composable
@@ -378,21 +515,8 @@ fun SearchScreen(model: PlayerModel, menu: (Song) -> Unit) = Column(Modifier.ime
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { if (query == "") focus.requestFocus() }
     LaunchedEffect(query, model.songs) { found = if (query.isBlank()) null else model.search(query) }
-    Row(
-        Modifier.fillMaxWidth().padding(16.dp, 8.dp).height(56.dp).clip(Look.pill).background(Look.raised)
-            .padding(horizontal = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+    SearchField(query, { query = it }, Modifier.focusRequester(focus)) {
         IconButton(model.places::back) { Icon(Icons.back, "Back") }
-        TextField(
-            query, { query = it }, Modifier.weight(1f).focusRequester(focus),
-            placeholder = { Text("Title, artist, album or genre", maxLines = 1) }, singleLine = true,
-            colors = TextFieldDefaults.colors(
-                focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
-                focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
-            ),
-        )
-        if (query != "") IconButton({ query = "" }) { Icon(Icons.close, "Clear", Modifier.size(20.dp)) }
     }
     val songs = found ?: return@Column
     if (songs.isEmpty()) Empty(Icons.search, "Nothing found", "Try fewer or other words")
@@ -466,7 +590,7 @@ fun Line(text: String, color: Color, weight: FontWeight? = null, size: Int = 15)
     Text(text, color = color, fontSize = size.sp, fontWeight = weight, maxLines = 1, overflow = TextOverflow.Ellipsis)
 
 @Composable
-fun Empty(icon: ImageVector, title: String, hint: String) = LazyColumn(
+fun Empty(icon: ImageVector, title: String, hint: String, button: (@Composable () -> Unit)? = null) = LazyColumn(
     // Scrolls, so that it can be pulled down.
     Modifier.fillMaxSize().padding(32.dp), verticalArrangement = Arrangement.Center,
     horizontalAlignment = Alignment.CenterHorizontally,
@@ -476,4 +600,5 @@ fun Empty(icon: ImageVector, title: String, hint: String) = LazyColumn(
     if (hint != "") item {
         Text(hint, Modifier.padding(top = 6.dp), Look.dim, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
     }
+    button?.let { item { Box(Modifier.padding(top = 18.dp)) { it() } } }
 }

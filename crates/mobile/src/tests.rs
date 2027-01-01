@@ -319,6 +319,55 @@ fn the_filter_works_on_samples_of_android() {
 }
 
 #[test]
+fn playlists_can_be_kept_on_the_phone() {
+    let server = FakeCatbox::start(USERHASH);
+    let dir = tempfile::tempdir().unwrap();
+    let computer = core(&dir.path().join("computer"), &server.url);
+    let code = computer.create(USERHASH).unwrap();
+    let mut files = Vec::new();
+    for seed in 1..=4 {
+        let song = dir.path().join(format!("Song {seed}.wav"));
+        std::fs::write(&song, fake_catbox::wav(seed)).unwrap();
+        let added = computer.add(song.to_str().unwrap(), 0, Arc::new(Told::default()));
+        files.push(added.unwrap().file);
+    }
+    let list = |places: &[usize]| places.iter().map(|i| files[*i].clone()).collect::<Vec<_>>();
+    let road = computer.create_playlist("Road").unwrap();
+    computer.add_to_playlist(&road, list(&[2, 0])).unwrap();
+    let home = computer.create_playlist("Home").unwrap();
+    computer.add_to_playlist(&home, list(&[0, 1])).unwrap();
+    computer.sync().unwrap();
+
+    let phone = core(&dir.path().join("phone"), &server.url);
+    phone.join(&code).unwrap();
+    let kept = phone.kept(vec![road.clone()]).unwrap();
+    assert_eq!((kept.files, kept.bytes), (list(&[2, 0]), 0));
+    for song in &kept.missing {
+        phone.download(&song.file).unwrap().finish().unwrap();
+    }
+    phone.download(&files[3]).unwrap().finish().unwrap();
+    let here = phone.kept(vec![road.clone()]).unwrap();
+    assert!(here.missing.is_empty());
+    assert!(here.bytes > 0 && here.bytes < phone.cache_used().unwrap());
+
+    // A song of both counts once.
+    let both = phone.kept(vec![road.clone(), home.clone()]).unwrap();
+    assert_eq!(both.files.len(), 3);
+    assert_eq!(both.missing.len(), 1);
+    assert_eq!(both.missing[0].file, files[1]);
+
+    // Others make room for them.
+    phone.trim_cache(here.bytes, here.files).unwrap();
+    assert_eq!(phone.cache_used().unwrap(), here.bytes);
+    assert!(phone.kept(vec![road.clone()]).unwrap().missing.is_empty());
+
+    phone.forget(list(&[2])).unwrap();
+    let left = phone.kept(vec![road, "gone".into()]).unwrap();
+    assert_eq!(left.missing.len(), 1);
+    assert_eq!(left.missing[0].file, files[2]);
+}
+
+#[test]
 fn all_music_can_be_kept_on_the_phone() {
     let server = FakeCatbox::start(USERHASH);
     let dir = tempfile::tempdir().unwrap();

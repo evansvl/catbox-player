@@ -142,6 +142,8 @@ fun PlaylistMenu(model: PlayerModel, list: SongList, close: () -> Unit) {
     var naming by remember { mutableStateOf(false) }
     var removing by remember { mutableStateOf(false) }
     var sharing by remember { mutableStateOf(false) }
+    var forgetting by remember { mutableStateOf(false) }
+    if (forgetting) return ForgetQuestion(model, list, close)
     var busy by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -168,6 +170,12 @@ fun PlaylistMenu(model: PlayerModel, list: SongList, close: () -> Unit) {
             Choice(Icons.play, "Play") { model.play(songs, 0); close() }
             Choice(Icons.shuffle, "Shuffle") { model.playShuffled(songs); close() }
         }
+        Choice(Icons.plus, "Add songs") { close(); model.places.open(Place.Playlist(list.id)); model.places.open(Place.Fill(list.id)) }
+        // With all music kept, there is nothing to choose.
+        if (!model.settings.offline) {
+            if (list.id in model.settings.keptLists) Choice(Icons.close, "Remove the download") { forgetting = true }
+            else if (songs.isNotEmpty()) Choice(Icons.storage, "Download") { model.keep(list); close() }
+        }
         val page = list.page
         if (page != null) {
             Choice(Icons.share, "Share the link") { context.share(page, list.name); close() }
@@ -177,6 +185,14 @@ fun PlaylistMenu(model: PlayerModel, list: SongList, close: () -> Unit) {
         Choice(Icons.trash, "Delete") { removing = true }
     }
 }
+
+@Composable
+fun ForgetQuestion(model: PlayerModel, list: SongList, close: () -> Unit) = Question(
+    "Remove the download?",
+    "The songs of “${list.name}” are deleted from this phone, unless another downloaded playlist has them. " +
+        "They stay in the playlist and play over the internet.",
+    "Remove", close,
+) { model.stopKeeping(list) }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

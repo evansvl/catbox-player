@@ -83,7 +83,14 @@ class PlayerModel(application: Application) : AndroidViewModel(application) {
     init {
         if (signedIn) viewModelScope.launch { refresh() }
         viewModelScope.launch {
-            snapshotFlow { app.sync.changes }.drop(1).collect { refresh() }
+            snapshotFlow { app.sync.changes }.drop(1).collect {
+                if (!refresh()) return@collect
+                // Other devices delete playlists too, and then there is less to keep here.
+                val gone = settings.keptLists - playlists.map { it.id }.toSet()
+                if (gone.isEmpty()) return@collect
+                settings.keptLists -= gone
+                attempt { app.trim(listOfNotNull(current)) }
+            }
         }
         viewModelScope.launch {
             while (true) {
@@ -183,13 +190,16 @@ class PlayerModel(application: Application) : AndroidViewModel(application) {
 
     // The library
 
-    private suspend fun refresh() {
-        attempt { app.core.songs() to app.core.playlists() }?.let { (all, lists) ->
+    /** Returns whether the library could be read. */
+    private suspend fun refresh(): Boolean {
+        val read = attempt { app.core.songs() to app.core.playlists() }
+        read?.let { (all, lists) ->
             songs = all
             playlists = lists
         }
         refreshHome()
         loaded = true
+        return read != null
     }
 
     /** What was played since changes these lists. */
@@ -204,13 +214,36 @@ class PlayerModel(application: Application) : AndroidViewModel(application) {
     /** Keeps only as much music as the limit allows. */
     suspend fun stopOffline() {
         settings.offline = false
-        attempt { app.core.trimCache(settings.cacheLimit.toULong(), listOfNotNull(current)) }
+        attempt { app.trim(listOfNotNull(current)) }
         refresh()
     }
+
+    /** Has the songs of a playlist play without internet, now and when there are more. */
+    fun keep(list: SongList) {
+        settings.keptLists += list.id
+    }
+
+    /** Deletes them, unless another playlist needs them. */
+    fun stopKeeping(list: SongList) {
+        settings.keptLists -= list.id
+        if (settings.offline) return
+        val others = settings.keptLists.toList()
+        viewModelScope.launch {
+            app.offline.afterPass {
+                attempt {
+                    app.core.forget(list.files - app.core.kept(others).files.toSet() - listOfNotNull(current).toSet())
+                }
+            }
+        }
+    }
+
+    /** How many songs of a playlist are not on this phone. */
+    suspend fun missing(list: SongList): Int? = attempt { app.core.kept(listOf(list.id)).missing.size }
 
     suspend fun clearCache() {
         // Or it would all come back.
         settings.offline = false
+        settings.keptLists = emptySet()
         attempt { app.core.trimCache(0uL, listOfNotNull(current)) }
         refresh()
     }
@@ -240,11 +273,12 @@ class PlayerModel(application: Application) : AndroidViewModel(application) {
     fun lookNow() = app.sync.look(0)
 
     /** Changes the library here and, a little later, on the other devices. */
-    private fun edit(touched: List<SongList> = emptyList(), change: () -> Unit) {
+    private fun edit(touched: List<SongList> = emptyList(), then: () -> Unit = {}, change: () -> Unit) {
         viewModelScope.launch {
             attempt(change) ?: return@launch
             app.sync.outdate(touched.filter { it.page != null }.map { it.id })
             refresh()
+            then()
             planned?.cancel()
             planned = viewModelScope.launch {
                 delay(3000)
@@ -262,10 +296,18 @@ class PlayerModel(application: Application) : AndroidViewModel(application) {
 
     fun like(songs: List<Song>, liked: Boolean) = edit { app.core.setLiked(songs.map { it.file }, liked) }
 
-    fun addTo(list: SongList, songs: List<Song>) = edit(listOf(list)) { app.core.addToPlaylist(list.id, songs.map { it.file }) }
+    fun addTo(list: SongList, songs: List<Song>) =
+        edit(listOf(list), { lookFor(list) }) {
+            app.core.addToPlaylist(list.id, songs.map { it.file })
+        }
 
     fun removeFrom(list: SongList, songs: List<Song>) =
-        edit(listOf(list)) { app.core.removeFromPlaylist(list.id, songs.map { it.file }) }
+        edit(listOf(list), { lookFor(list) }) { app.core.removeFromPlaylist(list.id, songs.map { it.file }) }
+
+    /** There is more to download, or less. */
+    private fun lookFor(list: SongList) {
+        if (list.id in settings.keptLists) app.offline.look()
+    }
 
     /** Puts a song before another one, or at the end. */
     fun move(list: SongList, song: String, before: String?) = edit(listOf(list)) { app.core.moveInPlaylist(list.id, song, before) }
@@ -318,11 +360,20 @@ class PlayerModel(application: Application) : AndroidViewModel(application) {
         if (!marked.remove(song.file)) marked += song.file
     }
 
-    fun createPlaylist(name: String) = edit { app.core.createPlaylist(name) }
+    /** Makes a playlist and shows what can go into it. */
+    fun createPlaylist(name: String) {
+        var id = ""
+        edit(then = {
+            places.open(Place.Playlist(id))
+            places.open(Place.Fill(id))
+        }) { id = app.core.createPlaylist(name) }
+    }
 
     fun rename(list: SongList, name: String) = edit(listOf(list)) { app.core.renamePlaylist(list.id, name) }
 
-    fun remove(list: SongList) = edit { app.core.removePlaylist(list.id) }
+    fun remove(list: SongList) = edit(then = { if (list.id in settings.keptLists) stopKeeping(list) }) {
+        app.core.removePlaylist(list.id)
+    }
 
     fun addToNew(name: String, songs: List<Song>) = edit {
         app.core.addToPlaylist(app.core.createPlaylist(name), songs.map { it.file })

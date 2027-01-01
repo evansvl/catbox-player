@@ -400,6 +400,7 @@ impl App {
     fn new_menu(&self, lines: &mut Lines) {
         let icons = self.icons();
         lines.act(icons.get_plus(), "New playlist…", |app| {
+            app.for_new_playlist.take();
             app.ui.set_page(Page::NewPlaylist)
         });
         lines.divider();
@@ -471,9 +472,7 @@ impl App {
         };
         lines.act(icons.get_heart(), like, |app| app.ui.invoke_like_chosen());
         let playlists = Act::Open(MenuKind::Playlists);
-        lines
-            .add(icons.get_plus(), "Add to playlist", playlists)
-            .disabled = self.ui.get_playlists().row_count() == 0;
+        lines.add(icons.get_plus(), "Add to playlist", playlists);
         if view == View::Playlist {
             lines.act(icons.get_minus(), "Remove from playlist", |app| {
                 app.ui.invoke_take_out()
@@ -502,6 +501,10 @@ impl App {
     fn playlists_menu(&self, lines: &mut Lines) {
         let icons = self.icons();
         lines.back(icons.get_back(), "Add to playlist", MenuKind::Track);
+        lines.act(icons.get_plus(), "New playlist…", |app| {
+            app.for_new_playlist.replace(app.chosen());
+            app.ui.set_page(Page::NewPlaylist)
+        });
         for playlist in self.ui.get_playlists().iter() {
             lines.act(icons.get_note(), &playlist.name, move |app| {
                 app.ui.invoke_add_to_playlist(playlist.id.clone())

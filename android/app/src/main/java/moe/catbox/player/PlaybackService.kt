@@ -183,9 +183,9 @@ class PlaybackService : MediaSessionService() {
             ?.let { player.getMediaItemAt(it).mediaId }
         background.execute {
             try {
-                val core = (application as App).core
-                next?.let(core::prefetch)
-                core.trimCache((application as App).room().toULong(), listOfNotNull(current, next))
+                val app = application as App
+                next?.let(app.core::prefetch)
+                app.trim(listOfNotNull(current, next))
             } catch (_: Failure) {
                 // It is tried again when the track is played.
             }

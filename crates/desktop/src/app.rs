@@ -112,6 +112,9 @@ pub struct App {
     /// The rows on screen, and where a series chosen with Shift begins.
     tracks: RefCell<Rc<VecModel<TrackRow>>>,
     anchor: Cell<usize>,
+    /// Chosen when the dialog for a new playlist was opened, as the rows may
+    /// change before it has a name.
+    for_new_playlist: RefCell<Vec<FileName>>,
     /// Albums, artists or genres on screen, and the one that was opened.
     tiles: RefCell<Vec<Tile>>,
     group: RefCell<Option<Group>>,
@@ -213,6 +216,7 @@ pub fn run(dir: &Path, endpoints: Endpoints, hidden: bool) -> Result<()> {
     let app = Rc::new(App {
         tracks: RefCell::default(),
         anchor: Cell::default(),
+        for_new_playlist: RefCell::default(),
         tiles: RefCell::default(),
         group: RefCell::default(),
         covers: RefCell::default(),
@@ -645,9 +649,19 @@ impl App {
         on!(on_move_tab, |app, id, before| {
             app.move_tab(&id, before as usize)
         });
-        on!(on_create_playlist, |app, name| app.edit(|library| {
-            library.create_playlist(name.trim()).map(drop)
-        }));
+        on!(on_create_playlist, |app, name| {
+            let files = app.for_new_playlist.take();
+            app.edit(|library| {
+                let mut playlist = library.create_playlist(name.trim())?;
+                // The queue may have a track twice.
+                for file in files {
+                    if !playlist.tracks.contains(&file) {
+                        playlist.tracks.push(file);
+                    }
+                }
+                library.save_playlist(&playlist)
+            })
+        });
         on!(on_remove_playlist, |app, id| {
             if app.ui.get_playlist_id() == id {
                 app.choose_first_tab_but(&id);

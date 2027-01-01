@@ -104,7 +104,7 @@ fun LibraryScreen(model: PlayerModel, openPlayer: (Side) -> Unit) {
         BackHandler(drawer.isOpen, close)
         val low = lying()
         // Behind the keyboard there is no use for the bars.
-        val typing = place == Place.Search && WindowInsets.isImeVisible
+        val typing = (place == Place.Search || place is Place.Fill) && WindowInsets.isImeVisible
         val tabs = place?.whole != true && !typing
         // Another list has other songs to choose from.
         LaunchedEffect(place, places.tab) { model.marked.clear() }
@@ -131,6 +131,7 @@ fun LibraryScreen(model: PlayerModel, openPlayer: (Side) -> Unit) {
                             Place.ThemeEditor -> ThemeEditor(model)
                             Place.ThemeText -> ThemeText(model)
                             Place.Import -> ImportScreen(model)
+                            is Place.Fill -> FillScreen(model, place.id)
                             else -> PlaceScreen(model, place) { menu = it }
                         }
                     }

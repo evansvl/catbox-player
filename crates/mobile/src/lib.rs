@@ -8,6 +8,7 @@ mod looks;
 mod mixes;
 mod sound;
 
+use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -60,6 +61,16 @@ pub struct Song {
     pub liked: bool,
     /// Whether it plays without a network.
     pub on_device: bool,
+}
+
+/// The songs of playlists that are to play without a network.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct Kept {
+    pub files: Vec<String>,
+    /// Those of them that are not on this device.
+    pub missing: Vec<Missing>,
+    /// What the others take up.
+    pub bytes: u64,
 }
 
 /// A song that is not on this device.
@@ -534,6 +545,52 @@ impl Core {
             file: track.file.into(),
         };
         Ok(tracks.into_iter().map(missing).collect())
+    }
+
+    /// What is in any of these playlists, in their order. Those that are gone
+    /// count as empty.
+    pub fn kept(&self, lists: Vec<String>) -> Result<Kept> {
+        let library = lock(&self.library);
+        let playlists = library.playlists()?;
+        let tracks = library.tracks()?;
+        drop(library);
+        let mut tracks: HashMap<_, _> = tracks.into_iter().map(|t| (t.file.clone(), t)).collect();
+        let mut kept = Kept {
+            files: Vec::new(),
+            missing: Vec::new(),
+            bytes: 0,
+        };
+        for playlist in playlists.iter().filter(|p| lists.contains(&p.id)) {
+            for file in &playlist.tracks {
+                // Taken out, as another playlist may have it too.
+                let Some(track) = tracks.remove(file) else {
+                    continue;
+                };
+                kept.files.push(file.to_string());
+                if self.cache.get(file).is_some() {
+                    kept.bytes += track.size;
+                } else {
+                    kept.missing.push(Missing {
+                        file: file.to_string(),
+                        size: track.size,
+                    });
+                }
+            }
+        }
+        Ok(kept)
+    }
+
+    /// Deletes downloaded songs, but not those on their way.
+    pub fn forget(&self, files: Vec<String>) -> Result<()> {
+        let session = self.session().ok();
+        let running: Vec<_> = session
+            .iter()
+            .flat_map(|s| s.downloader.running())
+            .collect();
+        for file in names(&files)?.iter().filter(|f| !running.contains(f)) {
+            self.cache.remove(file)?;
+        }
+        Ok(())
     }
 
     /// Gets a song to have it without a network.

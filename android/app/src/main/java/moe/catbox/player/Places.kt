@@ -28,11 +28,13 @@ enum class Made(val title: String, val of: (Home) -> List<String>) {
 sealed interface Place {
     /** Takes the whole screen, without the tabs. */
     val whole get() = this is Settings || this is Stats || this is Connect || this is Sound || this is Themes ||
-        this is ThemeEditor || this is ThemeText || this is Import
+        this is ThemeEditor || this is ThemeText || this is Import || this is Fill
 
     data class Album(val name: String, val artist: String) : Place
     data class Artist(val name: String) : Place
     data class Playlist(val id: String) : Place
+    /** Choosing songs for a playlist. Starts with none each time, so each time is another place. */
+    data class Fill(val id: String, val time: Long = System.nanoTime()) : Place
     data class Mix(val id: String) : Place
     data class List(val made: Made) : Place
     data object Liked : Place
