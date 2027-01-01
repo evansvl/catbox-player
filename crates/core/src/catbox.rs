@@ -147,7 +147,7 @@ impl Catbox {
     }
 
     /// Whether all of a file is there. Yes, if that cannot be found out.
-    fn is_kept(&self, file: &FileName, size: u64) -> bool {
+    pub(crate) fn is_kept(&self, file: &FileName, size: u64) -> bool {
         match self.open_part(file, 0, 1) {
             Ok(response) => match response.status() {
                 StatusCode::PARTIAL_CONTENT => whole_size(&response).is_none_or(|n| n == size),

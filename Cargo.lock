@@ -940,10 +940,10 @@ dependencies = [
 
 [[package]]
 name = "catbox-audio"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
+ "catbox-sound",
  "cpal",
- "ebur128",
  "rtrb",
  "rubato",
  "symphonia",
@@ -953,7 +953,7 @@ dependencies = [
 
 [[package]]
 name = "catbox-cli"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "catbox-core",
@@ -967,7 +967,7 @@ dependencies = [
 
 [[package]]
 name = "catbox-core"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "chacha20poly1305",
  "fake-catbox",
@@ -987,11 +987,12 @@ dependencies = [
 
 [[package]]
 name = "catbox-desktop"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "catbox-audio",
  "catbox-core",
+ "catbox-look",
  "clap",
  "dirs",
  "fastrand",
@@ -1007,22 +1008,37 @@ dependencies = [
  "slint",
  "slint-build",
  "souvlaki",
- "tempfile",
  "windows-registry 0.6.1",
  "windows-sys 0.61.2",
  "winresource",
 ]
 
 [[package]]
+name = "catbox-look"
+version = "0.3.0"
+dependencies = [
+ "tempfile",
+]
+
+[[package]]
 name = "catbox-mobile"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "catbox-core",
+ "catbox-look",
+ "catbox-sound",
  "fake-catbox",
  "image",
  "tempfile",
  "thiserror 2.0.21",
  "uniffi",
+]
+
+[[package]]
+name = "catbox-sound"
+version = "0.3.0"
+dependencies = [
+ "ebur128",
 ]
 
 [[package]]
@@ -1838,7 +1854,7 @@ checksum = "af9673d8203fcb076b19dfd17e38b3d4ae9f44959416ea532ce72415a6020365"
 
 [[package]]
 name = "fake-catbox"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "tiny_http",
 ]

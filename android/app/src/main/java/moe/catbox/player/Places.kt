@@ -26,6 +26,10 @@ enum class Made(val title: String, val of: (Home) -> List<String>) {
 
 /** Something opened from a tab. */
 sealed interface Place {
+    /** Takes the whole screen, without the tabs. */
+    val whole get() = this is Settings || this is Stats || this is Connect || this is Sound || this is Themes ||
+        this is ThemeEditor || this is ThemeText || this is Import
+
     data class Album(val name: String, val artist: String) : Place
     data class Artist(val name: String) : Place
     data class Playlist(val id: String) : Place
@@ -35,6 +39,12 @@ sealed interface Place {
     data object Search : Place
     data object Stats : Place
     data object Settings : Place
+    data object Connect : Place
+    data object Sound : Place
+    data object Themes : Place
+    data object ThemeEditor : Place
+    data object ThemeText : Place
+    data object Import : Place
 }
 
 /** Where in the library the user is. */

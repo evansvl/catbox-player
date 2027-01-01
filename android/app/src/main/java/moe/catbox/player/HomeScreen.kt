@@ -16,8 +16,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -83,7 +81,7 @@ fun HomeScreen(model: PlayerModel) {
 private fun Update(version: String) {
     val browser = LocalUriHandler.current
     Row(
-        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 22.dp).clip(RoundedCornerShape(22.dp))
+        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 22.dp).clip(rounded(22))
             .background(Look.accent.copy(alpha = 0.16f)).clickable { browser.openUri(NEW_VERSION) }
             .padding(18.dp, 14.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -95,10 +93,10 @@ private fun Update(version: String) {
 
 @Composable
 private fun Quick(icon: ImageVector, name: String, back: Long, front: Long, click: () -> Unit) = Column(
-    Modifier.clip(RoundedCornerShape(20.dp)).clickable(onClick = click).padding(8.dp, 6.dp),
+    Modifier.clip(rounded(20)).clickable(onClick = click).padding(8.dp, 6.dp),
     horizontalAlignment = Alignment.CenterHorizontally,
 ) {
-    Box(Modifier.size(62.dp).background(Color(back), CircleShape), Alignment.Center) {
+    Box(Modifier.size(62.dp).background(Color(back), Look.pill), Alignment.Center) {
         Icon(icon, null, Modifier.size(28.dp), Color(front))
     }
     Text(name, Modifier.padding(top = 8.dp), fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1)
@@ -114,7 +112,7 @@ private fun Cards(model: PlayerModel, cards: List<Card>, modifier: Modifier) = L
             .sortedByDescending { song -> song.artists.any { it.equals(card.artist, ignoreCase = true) } }
             .distinctBy { it.place() }.take(2)
         val color = tint(songs.firstOrNull()?.file)
-        val shape = RoundedCornerShape(28.dp)
+        val shape = rounded(28)
         Box(
             Modifier.size(200.dp, 262.dp).clip(shape)
                 .background(Brush.linearGradient(listOf(color, lerp(color, Look.background, 0.6f))))

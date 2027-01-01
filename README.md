@@ -72,10 +72,15 @@ The Android app has the same library as your computer, with your likes, playlist
 
 - **A home of your own.** What you added, what you keep coming back to, what you forgot, and mixes that are new every day.
 - **Plays in the background**, with controls on the lock screen and on your headphones.
+- **Adds music** that is on the phone: choose files with the plus, or share them to the player from another app.
+- **Brings music in** by a link or a search on YouTube and SoundCloud. Links to tracks and playlists can also be shared to the player from other apps.
+- **Shares** tracks and playlists with friends, as a link.
+- **Keeps your library tidy.** Edit details, find lyrics, remove songs, and choose several at once.
+- **Looks and sounds how you want.** The looks of the computer, an editor for your own, an equalizer, equal loudness and crossfade.
 - **Works offline** for everything you have played.
 - **Fits in.** With themed icons turned on, Android 13 and newer give the icon the colors of your wallpaper.
 
-Adding music, looks and the equalizer are only on the computer for now.
+The mini player, the see-through window and the Discord status are only on the computer.
 
 ### Install on Android
 

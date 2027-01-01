@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
+use catbox_core::imported;
 use catbox_core::media::NewTags;
 use serde::Deserialize;
 
@@ -435,28 +436,17 @@ fn tags(info: &Info) -> NewTags {
     // There, both are only a copy of the usual title and the uploader.
     let copies = site.is_some_and(|s| s.to_lowercase().starts_with("soundcloud"));
     if title.is_empty() || artist.is_empty() || copies {
-        title = tidy(&text(&info.title));
-        let halves = [" - ", " – ", " — "]
-            .iter()
-            .filter_map(|dash| title.split_once(dash))
-            .min_by_key(|(first, _)| first.len());
-        if let Some((first, second)) = halves
-            && !first.trim().is_empty()
-            && !second.trim().is_empty()
-        {
-            artist = first.trim().to_owned();
-            title = second.trim().to_owned();
-        } else if artist.is_empty() {
-            let from = [&info.uploader, &info.channel].map(text);
-            // An address is nobody's name.
-            let is_name = |n: &String| !n.is_empty() && !(n.contains('@') && !n.contains(' '));
-            let from = from.into_iter().find(is_name).unwrap_or_default();
-            artist = from
-                .trim_end_matches(" - Topic")
-                .trim_end_matches("VEVO")
-                .trim()
-                .to_owned();
-        }
+        let from = [&info.uploader, &info.channel].map(text);
+        // An address is nobody's name.
+        let is_name = |n: &String| !n.is_empty() && !(n.contains('@') && !n.contains(' '));
+        let from = from.into_iter().find(is_name).unwrap_or_default();
+        let (first, second) = imported::names(&text(&info.title), &from);
+        // Who is named in the title comes before a mere copy.
+        artist = match artist.is_empty() || first != imported::uploader(&from) {
+            true => first,
+            false => artist,
+        };
+        title = second;
     }
     NewTags {
         title,
@@ -467,52 +457,6 @@ fn tags(info: &Info) -> NewTags {
             None => text(&info.genre),
         },
         cover: None,
-    }
-}
-
-/// Takes out "(Official Video)" and the like, but not "(Remix)".
-fn tidy(title: &str) -> String {
-    const NOISE: [&str; 16] = [
-        "official",
-        "video",
-        "audio",
-        "music",
-        "lyric",
-        "lyrics",
-        "visualizer",
-        "visualiser",
-        "clip",
-        "hd",
-        "hq",
-        "4k",
-        "mv",
-        "m/v",
-        "клип",
-        "официальный",
-    ];
-    let mut result = String::new();
-    let mut rest = title;
-    while let Some(start) = rest.find(['(', '[']) {
-        let close = if rest[start..].starts_with('(') {
-            ')'
-        } else {
-            ']'
-        };
-        let Some(length) = rest[start..].find(close) else {
-            break;
-        };
-        let inside = rest[start + 1..start + length].to_lowercase();
-        let mut words = inside.split_whitespace().peekable();
-        let noise = words.peek().is_some() && words.all(|word| NOISE.contains(&word));
-        let end = start + length + 1;
-        result.push_str(&rest[..if noise { start } else { end }]);
-        rest = &rest[end..];
-    }
-    result.push_str(rest);
-    let words: Vec<_> = result.split_whitespace().collect();
-    match words.is_empty() {
-        true => title.trim().to_owned(),
-        false => words.join(" "),
     }
 }
 

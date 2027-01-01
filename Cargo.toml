@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["crates/audio", "crates/core", "crates/cli", "crates/desktop", "crates/fake-catbox", "crates/mobile"]
+members = ["crates/audio", "crates/core", "crates/cli", "crates/desktop", "crates/fake-catbox", "crates/look", "crates/mobile", "crates/sound"]
 
 [workspace.package]
-version = "0.2.2"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.89"
 license = "GPL-3.0-only"
@@ -17,6 +17,8 @@ unsafe_code = "forbid"
 [profile.dev.package."*"]
 opt-level = 2
 [profile.dev.package.catbox-audio]
+opt-level = 2
+[profile.dev.package.catbox-sound]
 opt-level = 2
 
 [profile.release]

@@ -21,11 +21,15 @@ use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use catbox_audio::{BANDS, Event};
+use catbox_audio::{BANDS, Event, PRESETS};
 use catbox_core::cache::Cache;
+use catbox_core::leveling::{Gains, Mode};
 use catbox_core::lyrics::{self, Finder, Found};
 use catbox_core::media::read_embedded;
 use catbox_core::{Account, Downloader, Endpoints, FileName, Library, Loudness, Track};
+use catbox_look::style::{
+    self, Accent, Action, AlbumTitles, Blur, MiniBackground, Shortcut, Style, Wallpaper,
+};
 use slint::{
     CloseRequestResponse, ComponentHandle, Image, LogicalSize, ModelRc, Rgba8Pixel,
     SharedPixelBuffer, Timer, VecModel,
@@ -37,14 +41,11 @@ use self::importing::Importing;
 use self::listening::Listening;
 use self::tiles::{CoverJobs, Group, Tile};
 use crate::discord::{self, Discord, Playing};
-use crate::leveling::{Gains, Measurer, Mode};
+use crate::leveling::Measurer;
 use crate::looks::{self, Frame, Look, Looks, Removed};
 use crate::media_keys::MediaKeys;
 use crate::playback::{Change, Playback};
 use crate::queue::{Queue, Repeat};
-use crate::style::{
-    self, Accent, Action, AlbumTitles, Blur, MiniBackground, Shortcut, Style, Wallpaper,
-};
 use crate::update::Release;
 use crate::windows::Windows;
 use crate::worker::{self, Job, Update};
@@ -65,6 +66,8 @@ static CACHE_LIMIT: AtomicU64 = AtomicU64::new(CACHE_LIMITS[USUAL_CACHE_LIMIT].1
 /// Quiet time after an edit before it is sent, so that a series goes at once.
 const SYNC_DELAY: Duration = Duration::from_secs(5);
 const SYNC_INTERVAL: Duration = Duration::from_secs(10 * 60);
+/// What was listened to is sent after each track, but not more often than this.
+const SYNC_LISTENING: Duration = Duration::from_secs(2 * 60);
 /// Time before a failed sync is tried again; doubles with each failure.
 const SYNC_AGAIN: Duration = Duration::from_secs(60);
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
@@ -76,31 +79,6 @@ const LOOK_SAVE_DELAY: Duration = Duration::from_millis(400);
 const SEEK_STEP: Duration = Duration::from_secs(5);
 /// How soon a second start is noticed.
 const WAKE_INTERVAL: Duration = Duration::from_millis(300);
-
-/// Gains in dB from low to high. The last entry is for anything else.
-const PRESETS: [(&str, [f32; BANDS]); 9] = [
-    ("Flat", [0.0; BANDS]),
-    ("Bass", [6.0, 5.0, 4.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
-    (
-        "Less bass",
-        [-6.0, -5.0, -4.0, -2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-    ),
-    ("Treble", [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 4.0, 5.0, 6.0]),
-    (
-        "Voice",
-        [-3.0, -2.0, -1.0, 0.0, 2.0, 4.0, 4.0, 2.0, 0.0, -1.0],
-    ),
-    ("Rock", [4.0, 3.0, 2.0, 0.0, -1.0, -1.0, 1.0, 2.0, 3.0, 4.0]),
-    (
-        "Electronic",
-        [5.0, 4.0, 1.0, 0.0, -2.0, 1.0, 0.0, 1.0, 4.0, 5.0],
-    ),
-    (
-        "Quiet listening",
-        [6.0, 4.0, 2.0, 0.0, 0.0, 0.0, 0.0, 1.0, 3.0, 4.0],
-    ),
-    ("Custom", [f32::NAN; BANDS]),
-];
 
 thread_local! {
     static APP: RefCell<Option<Rc<App>>> = const { RefCell::new(None) };
@@ -199,6 +177,7 @@ pub struct App {
     sync_regularly: Timer,
     /// How many times in a row it did not work.
     sync_failures: Cell<u32>,
+    last_sync: Cell<Option<Instant>>,
     progress: Timer,
 }
 
@@ -286,6 +265,7 @@ pub fn run(dir: &Path, endpoints: Endpoints, hidden: bool) -> Result<()> {
         sync_soon: Timer::default(),
         sync_regularly: Timer::default(),
         sync_failures: Cell::new(0),
+        last_sync: Cell::new(None),
         progress: Timer::default(),
         windows,
         tray,
@@ -421,7 +401,9 @@ impl App {
         self.windows.mini.on_key(on_key);
         let sound = &self.windows.sound;
         sound.set_bands(ModelRc::from(self.bands.clone()));
-        let names = PRESETS.iter().map(|(name, _)| (*name).into());
+        // The last one is for anything else.
+        let names = PRESETS.iter().map(|(name, _)| *name).chain(["Custom"]);
+        let names = names.map(Into::into);
         sound.set_presets(ModelRc::new(names.collect::<VecModel<_>>()));
         on!(sound, on_set_crossfade, |app, seconds| {
             app.set_crossfade(seconds);
@@ -445,7 +427,7 @@ impl App {
         });
         on!(sound, on_choose_preset, |app, preset| {
             match PRESETS.get(preset as usize) {
-                Some((_, gains)) if !gains[0].is_nan() => app.set_equalizer(true, *gains),
+                Some((_, gains)) => app.set_equalizer(true, *gains),
                 _ => app.set_equalizer(true, app.band_gains()),
             }
         });
@@ -759,7 +741,7 @@ impl App {
         let preset = PRESETS.iter().position(|(_, preset)| *preset == gains);
         self.windows
             .sound
-            .set_preset(preset.unwrap_or(PRESETS.len() - 1) as i32);
+            .set_preset(preset.unwrap_or(PRESETS.len()) as i32);
         self.windows.sound.set_equalizer(on);
         let heard = if on { gains } else { [0.0; BANDS] };
         self.playback.borrow().set_equalizer(&heard);
@@ -1228,6 +1210,16 @@ impl App {
         }
     }
 
+    /// Lets the other devices know what was listened to here.
+    fn sync_listening(self: &Rc<Self>) {
+        let unsent = self.library.borrow().has_unsynced_changes();
+        if self.sync_soon.running() || !unsent.unwrap_or(false) {
+            return;
+        }
+        let passed = self.last_sync.get().map_or(SYNC_LISTENING, |t| t.elapsed());
+        self.sync_after(SYNC_LISTENING.saturating_sub(passed).max(SYNC_DELAY));
+    }
+
     fn sync_now(self: &Rc<Self>) {
         self.sync_soon.stop();
         if self.account.borrow().is_none() {
@@ -1238,6 +1230,7 @@ impl App {
             self.sync_later();
         } else {
             self.ui.set_busy(true);
+            self.last_sync.set(Some(Instant::now()));
             self.send(Job::Sync);
         }
     }
@@ -1378,6 +1371,9 @@ impl App {
             Update::Account(None) => self.ui.set_page(Page::Welcome),
             Update::LibraryChanged => {
                 self.reload();
+                if self.windows.stats.window().is_visible() {
+                    self.fill_stats();
+                }
                 self.show_lyrics();
                 self.update_gains();
                 self.measure_missing();

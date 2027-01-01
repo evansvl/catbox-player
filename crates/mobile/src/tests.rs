@@ -33,10 +33,11 @@ fn a_phone_joins_and_plays() {
     let catbox = first.session().unwrap().catbox.clone();
     lock(&first.library).upload(&song, &catbox).unwrap();
     let file = first.songs().unwrap()[0].file.clone();
-    first.set_liked(&file, true).unwrap();
+    first.set_liked(vec![file.clone()], true).unwrap();
     let list = first.create_playlist("Mine").unwrap();
-    first.add_to_playlist(&list, &file).unwrap();
-    first.add_to_playlist(&list, &file).unwrap();
+    for _ in 0..2 {
+        first.add_to_playlist(&list, vec![file.clone()]).unwrap();
+    }
     first.sync().unwrap();
 
     let second = core(&phone, &server.url);
@@ -108,6 +109,50 @@ fn lists_and_statistics_come_from_listening() {
     assert_eq!(stats.tracks[0].what, songs[1].file);
 }
 
+#[derive(Default)]
+struct Told(Mutex<Vec<f32>>);
+
+impl Progress for Told {
+    fn sent(&self, done: f32) {
+        lock(&self.0).push(done);
+    }
+}
+
+#[test]
+fn a_phone_adds_music() {
+    let server = FakeCatbox::start(USERHASH);
+    let dir = tempfile::tempdir().unwrap();
+    let phone = core(&dir.path().join("phone"), &server.url);
+    let computer = core(&dir.path().join("computer"), &server.url);
+    let song = dir.path().join("From the phone.wav");
+    std::fs::write(&song, fake_catbox::wav(5)).unwrap();
+    let path = song.to_str().unwrap();
+    let told = Arc::new(Told::default());
+    let signed_out = phone.add(path, u64::MAX, told.clone());
+    assert!(matches!(signed_out, Err(Failure::SignedOut)));
+
+    let code = phone.create(USERHASH).unwrap();
+    assert!(phone.add(path, u64::MAX, told.clone()).unwrap().new);
+    assert_eq!(lock(&told.0).last(), Some(&1.0));
+    assert!(
+        !phone.add(path, u64::MAX, told.clone()).unwrap().new,
+        "known"
+    );
+    let songs = phone.songs().unwrap();
+    assert_eq!(songs.len(), 1);
+    assert_eq!(songs[0].title, "From the phone");
+    assert!(songs[0].on_device, "no need to download it");
+
+    let notes = dir.path().join("notes.txt");
+    std::fs::write(&notes, "text").unwrap();
+    let error = phone.add(notes.to_str().unwrap(), u64::MAX, told);
+    assert!(error.is_err());
+
+    phone.sync().unwrap();
+    computer.join(&code).unwrap();
+    assert_eq!(computer.songs().unwrap()[0].title, "From the phone");
+}
+
 #[test]
 fn playlists_are_renamed_and_removed() {
     let server = FakeCatbox::start(USERHASH);
@@ -157,4 +202,118 @@ fn an_album_has_one_cover() {
     // The phone went off while it was being written.
     std::fs::write(kept, "").unwrap();
     assert_eq!(covers::known(dir.path(), &a), None);
+}
+
+#[test]
+fn a_phone_changes_and_shares_the_library() {
+    let server = FakeCatbox::start(USERHASH);
+    let dir = tempfile::tempdir().unwrap();
+    let phone = core(dir.path(), &server.url);
+    phone.create(USERHASH).unwrap();
+    struct Quiet;
+    impl Progress for Quiet {
+        fn sent(&self, _: f32) {}
+    }
+    for seed in 1..4 {
+        let path = dir.path().join(format!("song {seed}.wav"));
+        std::fs::write(&path, fake_catbox::wav(seed)).unwrap();
+        let path = path.to_string_lossy();
+        assert!(phone.add(&path, 1 << 30, Arc::new(Quiet)).unwrap().new);
+    }
+    let files: Vec<_> = phone.songs().unwrap().into_iter().map(|s| s.file).collect();
+
+    phone
+        .edit(&files[0], " New ", "A feat. B", "", "Pop; Rock")
+        .unwrap();
+    let song = phone.songs().unwrap().into_iter();
+    let song = song.clone().find(|s| s.file == files[0]).unwrap();
+    assert_eq!(
+        (song.title.as_str(), song.genre.as_str()),
+        ("New", "Pop; Rock")
+    );
+    assert_eq!(song.genres, ["Pop", "Rock"]);
+    phone.edit(&files[0], "", "", "", "").unwrap();
+    assert!(phone.songs().unwrap().iter().any(|s| s.title == "New"));
+
+    let list = phone.create_playlist("Mine").unwrap();
+    phone.add_to_playlist(&list, files.clone()).unwrap();
+    phone
+        .move_in_playlist(&list, &files[2], Some(files[0].clone()))
+        .unwrap();
+    phone.move_in_playlist(&list, &files[0], None).unwrap();
+    let moved = [&files[2], &files[1], &files[0]].map(Clone::clone);
+    assert_eq!(phone.playlists().unwrap()[0].files, moved);
+
+    let page = phone.share_playlist(&list).unwrap();
+    assert!(page.starts_with(&server.url));
+    assert_eq!(phone.playlists().unwrap()[0].page, Some(page.clone()));
+    assert_eq!(phone.share_playlist(&list).unwrap(), page);
+    phone.stop_sharing(&list).unwrap();
+    assert_eq!(phone.playlists().unwrap()[0].page, None);
+    assert!(phone.link(&files[0]).unwrap().ends_with(&files[0]));
+
+    assert!(!phone.has_added_lyrics(&files[0]).unwrap());
+    phone
+        .set_lyrics(&files[0], Some("[00:01.00]One".into()))
+        .unwrap();
+    assert!(phone.has_added_lyrics(&files[0]).unwrap());
+    assert_eq!(
+        phone.lyrics(&files[0], false).unwrap()[0].time_ms,
+        Some(1000)
+    );
+
+    phone.remove(files[..2].to_vec()).unwrap();
+    assert_eq!(phone.songs().unwrap().len(), 1);
+}
+
+#[test]
+fn a_phone_reads_looks_of_the_computer() {
+    let dir = tempfile::tempdir().unwrap();
+    let book = looks::LookBook::open(&dir.path().to_string_lossy());
+    for look in book.list() {
+        let view = book.read(&look.text);
+        assert_eq!(view.problems, [""; 0], "{}", look.name);
+        let solid = |color: &u32| color >> 24 == 255;
+        assert!(view.background.iter().all(solid) && solid(&view.bar));
+    }
+    let usual = book.read(&book.current());
+    assert_eq!(usual.background, [0xFF11_1215]);
+    assert_eq!((usual.corners, usual.lyrics_size), (1.0, 1.0));
+
+    let text = book.with(&book.current(), "colors", "accent", "cover #ff0000");
+    let text = book.with(&text, "phone", "corners", "0.5");
+    let view = book.read(&book.choose(&text).unwrap());
+    assert!(view.accent_of_cover && view.corners == 0.5);
+    assert_eq!(view.accent, 0xFFFF_0000);
+    // It is kept when another takes its place.
+    let gold = book.list()[0].text.clone();
+    book.choose(&gold).unwrap();
+    let own: Vec<_> = book.list().into_iter().filter(|l| l.own).collect();
+    assert_eq!(own.len(), 1);
+    book.remove(&own[0].name).unwrap();
+    assert!(book.remove("Gold").is_err());
+}
+
+#[test]
+fn the_filter_works_on_samples_of_android() {
+    let filter = sound::SoundFilter::new();
+    let tone: Vec<u8> = (0..48_000)
+        .map(|i| (f64::from(i) * 0.13).sin() * 8000.0)
+        .flat_map(|s| [s as i16; 2])
+        .flat_map(i16::to_le_bytes)
+        .collect();
+    let loudest = |sound: &[u8]| {
+        let (samples, _) = sound[sound.len() / 2..].as_chunks::<2>();
+        samples.iter().map(|b| i16::from_le_bytes(*b)).max()
+    };
+    filter.start(48_000, 2);
+    assert_eq!(filter.process(tone.clone()), tone);
+    // About 1 kHz; the boost makes all else quieter instead.
+    filter.set_bands(vec![0.0, 0.0, 0.0, 0.0, 0.0, 12.0]);
+    let raised = loudest(&filter.process(tone.clone())).unwrap();
+    assert!((7500..8500).contains(&raised), "{raised}");
+    filter.set_bands(vec![0.0, 0.0, 0.0, 0.0, 0.0, -12.0]);
+    filter.start(48_000, 2);
+    let lowered = loudest(&filter.process(tone)).unwrap();
+    assert!((1800..2300).contains(&lowered), "{lowered}");
 }

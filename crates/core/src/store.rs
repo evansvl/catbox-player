@@ -45,6 +45,14 @@ pub(crate) struct Snapshot {
     pub records: Vec<Record>,
 }
 
+impl Snapshot {
+    /// When the last change in it was made. Later changes on the device that
+    /// wrote it have later times, whatever its clock says.
+    pub fn latest(&self) -> i64 {
+        self.records.iter().map(|r| r.time).max().unwrap_or(0)
+    }
+}
+
 pub(crate) struct Store {
     db: Connection,
     device: String,
@@ -94,41 +102,39 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let current: Option<String> = tx
-            .query_row(
-                "SELECT value FROM records WHERE kind = ?1 AND id = ?2",
-                [kind, id],
-                |r| r.get(0),
-            )
-            .optional()?
-            .flatten();
-        if current == value {
-            return Ok(());
+        if value_of(&tx, kind, id)? != value {
+            write(&tx, &self.device, kind, id, value)?;
         }
-        // Never behind anything already seen, even if this device's clock is.
-        let latest: i64 = tx.query_row("SELECT COALESCE(MAX(time), 0) FROM records", [], |r| {
-            r.get(0)
-        })?;
-        let time = now_ms().max(latest.saturating_add(1));
-        tx.execute(
-            "INSERT OR REPLACE INTO records VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![kind, id, time, self.device, value],
-        )?;
-        mark_changed(&tx)?;
         tx.commit()?;
         Ok(())
     }
 
-    pub fn get(&self, kind: &str, id: &str) -> Result<Option<String>> {
-        Ok(self
+    /// Changes a record as it is now, whatever else writes to the database.
+    /// Returns whether it is there.
+    pub fn edit<T: Serialize + for<'de> serde::Deserialize<'de>>(
+        &mut self,
+        kind: &str,
+        id: &str,
+        edit: impl FnOnce(&mut T),
+    ) -> Result<bool> {
+        let tx = self
             .db
-            .query_row(
-                "SELECT value FROM records WHERE kind = ?1 AND id = ?2",
-                [kind, id],
-                |r| r.get(0),
-            )
-            .optional()?
-            .flatten())
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let Some(old) = value_of(&tx, kind, id)? else {
+            return Ok(false);
+        };
+        let mut value: T = serde_json::from_str(&old)?;
+        edit(&mut value);
+        let new = serde_json::to_string(&value)?;
+        if new != old {
+            write(&tx, &self.device, kind, id, Some(new))?;
+        }
+        tx.commit()?;
+        Ok(true)
+    }
+
+    pub fn get(&self, kind: &str, id: &str) -> Result<Option<String>> {
+        value_of(&self.db, kind, id)
     }
 
     /// When a record was last changed, in milliseconds since 1970.
@@ -170,11 +176,26 @@ impl Store {
 
     /// The whole library plus the change counter it corresponds to.
     pub fn snapshot(&mut self) -> Result<(Snapshot, u64)> {
+        self.read("", i64::MIN)
+    }
+
+    /// Like [`snapshot`](Self::snapshot), with only what was changed on this
+    /// device after `time`.
+    pub fn changes_since(&mut self, time: i64) -> Result<(Snapshot, u64)> {
+        let device = self.device.clone();
+        self.read(&device, time)
+    }
+
+    /// Records later than `time` of one device, or of all if it is empty.
+    fn read(&mut self, device: &str, time: i64) -> Result<(Snapshot, u64)> {
         let tx = self.db.transaction()?;
         let changes = counter(&tx, "changes")?;
         let rows = tx
-            .prepare("SELECT kind, id, time, device, value FROM records ORDER BY kind, id")?
-            .query_map([], |r| {
+            .prepare(
+                "SELECT kind, id, time, device, value FROM records
+                 WHERE time > ?1 AND ?2 IN ('', device) ORDER BY kind, id",
+            )?
+            .query_map(params![time, device], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
@@ -261,6 +282,28 @@ fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)
+}
+
+fn value_of(db: &Connection, kind: &str, id: &str) -> Result<Option<String>> {
+    let mut query = db.prepare_cached("SELECT value FROM records WHERE kind = ?1 AND id = ?2")?;
+    Ok(query
+        .query_row([kind, id], |r| r.get(0))
+        .optional()?
+        .flatten())
+}
+
+/// Records a change of this device.
+fn write(db: &Connection, device: &str, kind: &str, id: &str, value: Option<String>) -> Result<()> {
+    // Never behind anything already seen, even if this device's clock is.
+    let latest: i64 = db.query_row("SELECT COALESCE(MAX(time), 0) FROM records", [], |r| {
+        r.get(0)
+    })?;
+    let time = now_ms().max(latest.saturating_add(1));
+    db.execute(
+        "INSERT OR REPLACE INTO records VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![kind, id, time, device, value],
+    )?;
+    mark_changed(db)
 }
 
 #[cfg(test)]

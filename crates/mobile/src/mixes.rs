@@ -47,6 +47,7 @@ pub fn mixes(tracks: &[Track], habits: &Habits, day: i64) -> Vec<SongList> {
         // Mixed in another way than chosen, or it would start with the artist.
         all.sort_by_cached_key(|t| hash(&format!("{} {day}", t.file)));
         SongList {
+            page: None,
             id: name.to_lowercase(),
             name: name.to_owned(),
             files: all.into_iter().map(|t| t.file.to_string()).collect(),

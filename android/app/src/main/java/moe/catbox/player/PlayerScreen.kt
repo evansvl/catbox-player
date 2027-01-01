@@ -27,7 +27,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -72,10 +71,8 @@ fun PlayerScreen(model: PlayerModel, side: Side, show: (Side) -> Unit, close: ()
     var menu by remember { mutableStateOf(false) }
     var pulled by remember { mutableFloatStateOf(0f) }
     val glow = tint(song.file)
-    Column(
+    Box(Modifier.graphicsLayer { translationY = pulled }) { Backdrop(song.file) { Column(
         Modifier.fillMaxSize()
-            .graphicsLayer { translationY = pulled }
-            .background(Look.background)
             .background(Brush.verticalGradient(0f to glow, 0.65f to Color.Transparent))
             // Touches must not reach the library behind.
             .clickable(remember { MutableInteractionSource() }, null) {}
@@ -111,7 +108,7 @@ fun PlayerScreen(model: PlayerModel, side: Side, show: (Side) -> Unit, close: ()
         val controls: @Composable () -> Unit = {
             Controls(model, song, open)
             Row(
-            Modifier.padding(top = 4.dp, bottom = if (low) 4.dp else 16.dp).clip(CircleShape).background(Look.text.copy(alpha = 0.07f))
+            Modifier.padding(top = 4.dp, bottom = if (low) 4.dp else 16.dp).clip(Look.pill).background(Look.text.copy(alpha = 0.07f))
                 .padding(4.dp),
         ) {
             Choice(Icons.lyrics, "Lyrics", side == Side.Lyrics) {
@@ -131,14 +128,14 @@ fun PlayerScreen(model: PlayerModel, side: Side, show: (Side) -> Unit, close: ()
             shown(Modifier.weight(1f).fillMaxWidth())
             controls()
         }
-    }
+    } } }
     if (menu) SongMenu(model, song, open) { menu = false }
 }
 
 /** One of the two buttons at the bottom. */
 @Composable
 private fun Choice(icon: ImageVector, name: String, on: Boolean, click: () -> Unit) = Row(
-    Modifier.clip(CircleShape).background(if (on) Look.accent.copy(alpha = 0.2f) else Color.Transparent)
+    Modifier.clip(Look.pill).background(if (on) Look.accent.copy(alpha = 0.2f) else Color.Transparent)
         .selectable(on, onClick = click).padding(22.dp, 11.dp),
     verticalAlignment = Alignment.CenterVertically,
 ) {
@@ -240,7 +237,7 @@ private fun Lyrics(model: PlayerModel, song: Song) {
     // The lyrics database is only asked when the user wants that.
     var online by remember(song.file) { mutableStateOf(model.settings.autoLyrics) }
     var failed by remember(song.file) { mutableStateOf(false) }
-    LaunchedEffect(song.file, online) {
+    LaunchedEffect(song.file, online, model.lyricsChosen) {
         lines = null
         val found = model.lyrics(song.file, online)
         failed = found == null
@@ -271,7 +268,8 @@ private fun Lyrics(model: PlayerModel, song: Song) {
                 Modifier.fillMaxWidth()
                     .clickable(timed) { model.seek(line.timeMs!!.toLong()) }.padding(vertical = 8.dp),
                 if (!timed || i == now) Look.text else Look.dim.copy(alpha = 0.6f),
-                fontSize = if (timed) 23.sp else 17.sp, lineHeight = if (timed) 29.sp else 24.sp,
+                fontSize = (if (timed) 23 else 17).sp * Look.lyricsSize,
+                lineHeight = (if (timed) 29 else 24).sp * Look.lyricsSize,
                 fontWeight = if (timed) FontWeight.SemiBold else null,
             )
         }
@@ -279,11 +277,15 @@ private fun Lyrics(model: PlayerModel, song: Song) {
 }
 
 @Composable
-private fun Queue(model: PlayerModel) = LazyColumn(Modifier.fillMaxSize()) {
-    itemsIndexed(model.queue) { i, place ->
-        model.queued(place)?.let { song ->
+private fun Queue(model: PlayerModel) {
+    // Follows the finger before the player knows.
+    var order by remember(model.queue) { mutableStateOf(model.queue) }
+    LazyColumn(Modifier.fillMaxSize()) {
+    itemsIndexed(order, { _, queued -> queued.place }) { i, queued ->
+        model.song(queued)?.let { song ->
             Row(
-                Modifier.fillMaxWidth().clickable { model.jump(place) }.padding(28.dp, 7.dp),
+                Modifier.fillMaxWidth().clickable { model.jump(queued.place) }
+                    .padding(start = 28.dp, top = 7.dp, end = 12.dp, bottom = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Cover(song.file, Covers.SMALL, 12.dp, Modifier.size(44.dp))
@@ -292,8 +294,24 @@ private fun Queue(model: PlayerModel) = LazyColumn(Modifier.fillMaxSize()) {
                     Line(song.artist, Look.dim, size = 13)
                 }
                 Line(clock(song.durationMs.toLong()), Look.dim, size = 13)
+                if (i > 0) {
+                    IconButton({ model.unqueue(queued) }, Modifier.size(40.dp)) {
+                        Icon(Icons.close, "Take ${song.title} out of the queue", Modifier.size(17.dp), Look.dim)
+                    }
+                    Handle(song.title, {
+                        val at = order.indexOf(queued)
+                        if (order != model.queue && at > 0) model.moveQueued(queued, order[at - 1])
+                    }) { by ->
+                        val at = order.indexOf(queued)
+                        // The first one is what plays.
+                        val fits = at > 0 && at + by in 1..order.lastIndex
+                        if (fits) order = order.toMutableList().apply { add(at + by, removeAt(at)) }
+                        fits
+                    }
+                }
             }
         }
     }
     item { Spacer(Modifier.height(16.dp)) }
+    }
 }

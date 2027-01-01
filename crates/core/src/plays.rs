@@ -198,7 +198,8 @@ impl Library {
         let mut artists = HashMap::<String, (String, Plays)>::new();
         let mut tracks = Vec::new();
         for track in self.tracks()? {
-            let Some(plays) = plays.get(&track.file) else {
+            // Those only begun do not belong to the top.
+            let Some(plays) = plays.get(&track.file).filter(|p| p.count > 0) else {
                 continue;
             };
             for artist in track.artists() {

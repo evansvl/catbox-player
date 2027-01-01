@@ -12,7 +12,7 @@ pub const FREQUENCIES: [f32; BANDS] = [
 pub const MAX_BAND_GAIN: f32 = 12.0;
 
 /// Frames between steps towards new settings.
-pub(crate) const STEP_FRAMES: usize = 64;
+pub const STEP_FRAMES: usize = 64;
 /// Small enough not to click.
 const STEP_DB: f32 = 0.5;
 /// One octave wide.
@@ -58,7 +58,7 @@ fn fits(frequency: f32, rate: u32) -> bool {
 }
 
 /// What to multiply the volume by so that boosted bands cannot clip.
-pub(crate) fn headroom(gains: &[f32; BANDS]) -> f32 {
+pub fn headroom(gains: &[f32; BANDS]) -> f32 {
     const RATE: u32 = 48000;
     const POINTS: i32 = 300;
     let filters: Vec<_> = FREQUENCIES
@@ -81,7 +81,7 @@ struct Band {
     state: [[f64; 2]; 2],
 }
 
-pub(crate) struct Equalizer {
+pub struct Equalizer {
     rate: u32,
     bands: [Band; BANDS],
 }

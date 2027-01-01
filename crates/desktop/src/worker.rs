@@ -254,7 +254,7 @@ impl Worker {
                 break;
             }
             let what = format!("{} of {count}: {}", i + 1, item.title);
-            match self.import_one(&import, item, &what) {
+            match self.import_one(&import, item, &what, &mut errors) {
                 Ok(outcomes) => {
                     for outcome in outcomes {
                         let (AddOutcome::Added(track) | AddOutcome::AlreadyThere(track)) = &outcome;
@@ -301,6 +301,7 @@ impl Worker {
         import: &Import,
         item: &fetch::Item,
         what: &str,
+        errors: &mut Vec<String>,
     ) -> Result<Vec<AddOutcome>> {
         // Sites may give another file each time, so the contents do not tell.
         let mark = format!("imported.{}.{}", item.index.unwrap_or(0), item.url);
@@ -322,7 +323,11 @@ impl Worker {
         let single = fetched.len() == 1;
         let mut outcomes = Vec::new();
         for file in &fetched {
-            outcomes.push(self.add_fetched(file)?);
+            match self.add_fetched(file) {
+                Ok(outcome) => outcomes.push(outcome),
+                // The others of the same link are still of use.
+                Err(error) => errors.push(format!("{}: {error}", item.title)),
+            }
         }
         if let [AddOutcome::Added(track) | AddOutcome::AlreadyThere(track)] = &outcomes[..]
             && single

@@ -194,6 +194,166 @@ fn settles_with_one_snapshot_per_device() {
     );
 }
 
+/// Text that does not get smaller when it is packed.
+fn noise(length: usize) -> String {
+    let mut state = 1u64;
+    let next = |_| {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        char::from(b'a' + (state >> 33) as u8 % 26)
+    };
+    (0..length).map(next).collect()
+}
+
+/// A pair whose library is big enough for changes to be sent alone.
+fn big_pair(server: &FakeCatbox) -> (Device, Device, Account, FileName) {
+    let (mut a, mut b, account) = pair(server);
+    let file = a.upload(1).file;
+    a.library.set_lyrics(&file, Some(&noise(50_000))).unwrap();
+    a.sync(&account);
+    b.library.create_playlist("Mine").unwrap();
+    b.sync(&account);
+    (a, b, account, file)
+}
+
+fn sizes(server: &FakeCatbox, account: &Account) -> Vec<usize> {
+    let names = snapshots(server, account);
+    let state = server.state();
+    names.iter().map(|name| state.files[name].len()).collect()
+}
+
+#[test]
+fn small_changes_are_sent_alone() {
+    use catbox_core::Period;
+    use std::time::Duration;
+
+    let server = FakeCatbox::start(HASH);
+    let (mut a, mut b, account, file) = big_pair(&server);
+    let whole = snapshots(&server, &account);
+    assert_eq!(whole.len(), 2);
+    let minute = Duration::from_secs(60);
+    for i in 1..=5 {
+        a.library.add_listening(&file, minute, true, i).unwrap();
+        b.library.add_listening(&file, minute, true, i).unwrap();
+        // At once, before either knows of the other.
+        a.sync(&account);
+        b.sync(&account);
+        a.sync(&account);
+        for device in [&a, &b] {
+            let plays = device.library.plays(Period::AllTime).unwrap()[&file];
+            assert_eq!((plays.count, plays.seconds), (2 * i as u32, 120 * i as u64));
+        }
+        let now = snapshots(&server, &account);
+        assert_eq!(now.len(), 4, "{now:?}");
+        assert!(whole.iter().all(|name| now.contains(name)));
+    }
+    let small = sizes(&server, &account).into_iter().filter(|n| *n < 1000);
+    assert_eq!(small.count(), 2);
+    let stored = server
+        .state()
+        .files
+        .keys()
+        .filter(|f| f.ends_with(".bin"))
+        .count();
+    assert_eq!(stored, 4, "replaced snapshots are deleted");
+
+    // All of it is there for a new device.
+    let mut c = Device::new(&server);
+    c.library.join(&account, &c.catbox).unwrap();
+    assert_eq!(c.files(), a.files());
+    assert_eq!(c.library.plays(Period::AllTime).unwrap()[&file].count, 10);
+    assert_eq!(c.library.playlists().unwrap().len(), 1);
+}
+
+#[test]
+fn many_changes_make_a_new_whole_snapshot() {
+    let server = FakeCatbox::start(HASH);
+    let (mut a, mut b, account, file) = big_pair(&server);
+    a.library.set_liked(&file, true).unwrap();
+    a.sync(&account);
+    assert_eq!(snapshots(&server, &account).len(), 3);
+    a.library.set_lyrics(&file, Some(&noise(60_000))).unwrap();
+    a.sync(&account);
+    assert_eq!(snapshots(&server, &account).len(), 2);
+    assert_eq!(server.state().files.len(), 3, "a track and two snapshots");
+    b.sync(&account);
+    assert!(b.library.is_liked(&file).unwrap());
+    assert_eq!(b.library.lyrics(&file).unwrap().unwrap().len(), 60_000);
+}
+
+#[test]
+fn whichever_snapshot_is_deleted_all_is_uploaded_again() {
+    for which in 0..2 {
+        let server = FakeCatbox::start(HASH);
+        let (mut a, _, account, file) = big_pair(&server);
+        let others = snapshots(&server, &account);
+        a.library.set_liked(&file, true).unwrap();
+        a.sync(&account);
+        let all = snapshots(&server, &account);
+        let small = all.iter().find(|name| !others.contains(name)).unwrap();
+        let gone = [small, &others[0]][which].clone();
+        let album = account.album.as_str();
+        let keep = |f: &String| *f != gone;
+        server.state().albums.get_mut(album).unwrap().retain(keep);
+        assert!(a.sync(&account).published);
+        assert_eq!(snapshots(&server, &account).len(), 2, "{which}");
+
+        let mut c = Device::new(&server);
+        c.library.join(&account, &c.catbox).unwrap();
+        assert!(c.library.is_liked(&file).unwrap());
+    }
+}
+
+#[test]
+fn a_blank_library_is_replaced_with_the_next_change() {
+    for content in [None, Some(Vec::new())] {
+        let server = FakeCatbox::start(HASH);
+        let (mut a, _, account, file) = big_pair(&server);
+        a.sync(&account);
+        // Both devices' copies are still listed, but cannot be read.
+        for name in snapshots(&server, &account) {
+            match &content {
+                Some(data) => server.state().files.insert(name, data.clone()),
+                None => server.state().files.remove(&name),
+            };
+        }
+        a.library.set_liked(&file, true).unwrap();
+        assert!(a.sync(&account).published);
+        let mut c = Device::new(&server);
+        c.library.join(&account, &c.catbox).unwrap();
+        assert!(c.library.is_liked(&file).unwrap());
+        assert_eq!(c.files(), a.files());
+    }
+}
+
+#[test]
+fn an_older_copy_of_the_library_catches_up() {
+    let server = FakeCatbox::start(HASH);
+    let (mut a, _, account, file) = big_pair(&server);
+    let database = a.dir.path().join("library.db");
+    let copy = a.dir.path().join("copy.db");
+    drop(std::mem::replace(
+        &mut a.library,
+        Library::open(&a.dir.path().join("other.db")).unwrap(),
+    ));
+    fs::copy(&database, &copy).unwrap();
+    a.library = Library::open(&database).unwrap();
+    a.library.set_liked(&file, true).unwrap();
+    a.sync(&account);
+
+    a.library = Library::open(&copy).unwrap();
+    a.library.create_playlist("New").unwrap();
+    a.sync(&account);
+    a.sync(&account);
+    assert!(a.library.is_liked(&file).unwrap());
+    assert_eq!(snapshots(&server, &account).len(), 2);
+    let mut c = Device::new(&server);
+    c.library.join(&account, &c.catbox).unwrap();
+    assert!(c.library.is_liked(&file).unwrap());
+    assert_eq!(c.library.playlists().unwrap().len(), 2);
+}
+
 #[test]
 fn joining_keeps_what_the_device_already_had() {
     let server = FakeCatbox::start(HASH);
@@ -296,6 +456,26 @@ fn recovers_from_a_failure_at_every_step() {
             assert_eq!(b.files(), a.files(), "{case}");
             assert_eq!(b.files().len(), 1, "{case}");
             assert_eq!(snapshots(&server, &account).len(), 1, "{case}");
+
+            // The same for changes that are sent alone.
+            let server = FakeCatbox::start(HASH);
+            let (mut a, mut b, account, file) = big_pair(&server);
+            a.library.set_liked(&file, true).unwrap();
+            a.sync(&account);
+            a.upload(2);
+            server.state().failing.push(Failure {
+                reqtype,
+                applied,
+                silent: false,
+            });
+            let _ = a.library.sync(&account, &a.catbox);
+            assert!(server.state().failing.is_empty(), "{case}");
+            a.sync(&account);
+            a.sync(&account);
+            b.sync(&account);
+            assert_eq!(b.files(), a.files(), "{case}");
+            assert_eq!(b.files().len(), 2, "{case}");
+            assert_eq!(snapshots(&server, &account).len(), 3, "{case}");
         }
     }
 }
@@ -725,4 +905,27 @@ fn the_track_that_plays_is_downloaded_first() {
     let mut reader = downloader.open_behind(&next, Arc::default()).unwrap();
     reader.read_to_end(&mut data).unwrap();
     assert!(data == next_data);
+}
+
+#[test]
+fn a_change_of_a_playlist_keeps_what_others_did() {
+    let server = FakeCatbox::start(HASH);
+    let mut device = Device::new(&server);
+    let tracks = [device.upload(1), device.upload(2)];
+    let old = device.library.create_playlist("Mix").unwrap();
+    let add = |device: &mut Device, i: usize| {
+        let file = tracks[i].file.clone();
+        device
+            .library
+            .edit_playlist(&old.id, |p| p.tracks.push(file))
+            .unwrap()
+    };
+    assert!(add(&mut device, 0));
+    assert!(add(&mut device, 1));
+    let now = device.library.playlists().unwrap().remove(0);
+    assert_eq!((now.id.as_str(), now.tracks.len()), (old.id.as_str(), 2));
+
+    device.library.remove_playlist(&old.id).unwrap();
+    assert!(!add(&mut device, 0), "it does not come back");
+    assert!(device.library.playlists().unwrap().is_empty());
 }

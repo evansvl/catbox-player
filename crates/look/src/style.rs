@@ -123,6 +123,15 @@ pub struct Mini {
     pub on_top: bool,
 }
 
+/// What only the player on the phone has. Its colors are those above.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Phone {
+    /// How round everything is: 0 for not at all, 1 for the usual.
+    pub corners: f32,
+    /// 1 for the size chosen in Android.
+    pub text_size: f32,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
     PlayPause,
@@ -284,6 +293,7 @@ pub struct Style {
     pub lyrics_scroll: f32,
 
     pub mini: Mini,
+    pub phone: Phone,
 
     pub keys: HashMap<Shortcut, Action>,
 }
@@ -342,6 +352,10 @@ impl Default for Style {
                 progress: Side::End,
                 background: MiniBackground::Auto,
                 on_top: true,
+            },
+            phone: Phone {
+                corners: 1.0,
+                text_size: 1.0,
             },
             keys: HashMap::new(),
         };
@@ -536,6 +550,8 @@ impl Style {
             ("animation", "fade") => self.fade = number(value, 0.0..=2000.0)?,
             ("animation", "lyrics-scroll") => self.lyrics_scroll = number(value, 0.0..=2000.0)?,
             ("mini", _) => self.mini.set(name, value)?,
+            ("phone", "corners") => self.phone.corners = number(value, 0.0..=1.5)?,
+            ("phone", "text-size") => self.phone.text_size = number(value, 0.8..=1.3)?,
             ("" | "keys", "bind") => {
                 let (shortcut, action) = bind(value)?;
                 self.keys.insert(shortcut, action);

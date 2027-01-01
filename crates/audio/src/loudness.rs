@@ -1,32 +1,20 @@
-//! Measuring how loud a track is, after EBU R128.
+//! Measuring how loud a track is.
 
-use ebur128::{EbuR128, Mode};
+use catbox_sound::{Loudness, Meter};
 
 use crate::decode::Decoder;
-use crate::{Error, MediaSource, Result};
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Loudness {
-    /// Of the whole track, in LUFS: 0 is the loudest, music is around -10.
-    pub lufs: f32,
-    /// Largest sample; 1.0 is full scale.
-    pub peak: f32,
-}
+use crate::{MediaSource, Result};
 
 /// Decodes the whole track, which takes about a second. Silence has no
 /// loudness.
 pub fn measure(source: Box<dyn MediaSource>, extension: &str) -> Result<Option<Loudness>> {
-    let failed = |e: ebur128::Error| Error::Loudness(e.to_string());
     let mut decoder = Decoder::open(source, extension)?;
-    let mut meter = EbuR128::new(2, decoder.rate(), Mode::I | Mode::SAMPLE_PEAK).map_err(failed)?;
+    let mut meter = Meter::new(2, decoder.rate())?;
     let mut block = Vec::new();
     while decoder.next(&mut block)? {
-        meter.add_frames_f32(&block).map_err(failed)?;
+        meter.add(&block)?;
     }
-    let lufs = meter.loudness_global().map_err(failed)? as f32;
-    let peak = |channel| meter.sample_peak(channel).map_err(failed);
-    let peak = peak(0)?.max(peak(1)?) as f32;
-    Ok(lufs.is_finite().then_some(Loudness { lufs, peak }))
+    Ok(meter.finish()?)
 }
 
 #[cfg(test)]

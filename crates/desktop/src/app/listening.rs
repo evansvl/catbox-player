@@ -38,6 +38,7 @@ impl App {
     /// Call when another track starts, and when the same one does again.
     pub(super) fn begin_listening(&self) {
         self.write_listening();
+        post(|app| app.sync_listening());
         let track = self.current_track();
         *self.listening.borrow_mut() = Listening {
             length: Duration::from_millis(track.as_ref().map_or(0, |t| t.duration_ms)),
@@ -48,9 +49,10 @@ impl App {
 
     /// Call often while music plays, and once when it stops.
     pub(super) fn listen(&self, playing: bool) {
-        let full = {
+        let (full, stopped) = {
             let mut listening = self.listening.borrow_mut();
             let now = Instant::now();
+            let stopped = listening.since.is_some() && !playing;
             if let Some(since) = listening.since.take() {
                 let gap = now - since;
                 if gap < MAX_GAP {
@@ -59,10 +61,13 @@ impl App {
                 }
             }
             listening.since = playing.then_some(now);
-            listening.unwritten >= WRITE_AFTER
+            (listening.unwritten >= WRITE_AFTER, stopped)
         };
-        if full {
+        if full || stopped {
             self.write_listening();
+        }
+        if stopped {
+            post(|app| app.sync_listening());
         }
     }
 
@@ -89,9 +94,11 @@ impl App {
         }
     }
 
-    pub(super) fn show_stats(&self) {
+    pub(super) fn show_stats(self: &Rc<Self>) {
         self.fill_stats();
         self.open(&self.windows.stats, (480.0, 640.0));
+        // With what was heard on the other devices by now.
+        self.sync_now();
     }
 
     pub(super) fn fill_stats(&self) {

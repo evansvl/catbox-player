@@ -5,8 +5,8 @@ use std::time::Duration;
 use catbox_audio::{BANDS, Event, Item, Level, MediaSource, Player};
 use catbox_core::{Downloader, FileName, Track, TrackReader};
 
-use crate::leveling::Gains;
 use crate::queue::Queue;
+use catbox_core::leveling::Gains;
 
 /// Give up after this many tracks in a row fail, for example when offline.
 const MAX_FAILURES: u32 = 5;

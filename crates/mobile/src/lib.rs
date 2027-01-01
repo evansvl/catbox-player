@@ -3,19 +3,22 @@
 #![allow(unsafe_code)]
 
 mod covers;
+mod import;
+mod looks;
 mod mixes;
+mod sound;
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use catbox_core::cache::Cache;
 use catbox_core::lyrics::{self, Finder};
 use catbox_core::{
-    Account, Catbox, Downloader, Endpoints, FileName, Library, OwnList, Period, Playlist, Plays,
-    Track, TrackReader, plays, releases,
+    Account, AddOutcome, Catbox, Downloader, Endpoints, FileName, Library, OwnList, Period,
+    Playlist, Plays, Track, TrackReader, plays, releases,
 };
 
 uniffi::setup_scaffolding!();
@@ -48,6 +51,8 @@ pub struct Song {
     pub main_artist: String,
     pub album: String,
     pub genres: Vec<String>,
+    /// The same as it is written.
+    pub genre: String,
     pub track_number: u32,
     pub duration_ms: u64,
     /// When it was added, in seconds since 1970.
@@ -62,6 +67,8 @@ pub struct SongList {
     pub id: String,
     pub name: String,
     pub files: Vec<String>,
+    /// Address of its public page, if it has one.
+    pub page: Option<String>,
 }
 
 /// Lists that make themselves, as ids of tracks.
@@ -107,6 +114,32 @@ pub struct LyricsLine {
     pub text: String,
 }
 
+/// Lyrics offered by the lyrics database.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct OfferedLyrics {
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub duration_ms: u64,
+    /// Whether the lines follow the music.
+    pub timed: bool,
+    pub text: String,
+}
+
+/// What became of a file that was to be added.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct Added {
+    pub file: String,
+    /// Whether it was not in the library before.
+    pub new: bool,
+}
+
+/// Is told how much of a file has been sent, from 0 to 1.
+#[uniffi::export(with_foreign)]
+pub trait Progress: Send + Sync {
+    fn sent(&self, done: f32);
+}
+
 struct Session {
     account: Account,
     catbox: Catbox,
@@ -118,6 +151,8 @@ pub struct Core {
     library: Mutex<Library>,
     /// A connection of its own, so that a slow sync does not hold up the rest.
     syncing: Mutex<Library>,
+    /// The same for uploads, during which the rest has to sync.
+    adding: Mutex<Library>,
     session: Mutex<Option<Arc<Session>>>,
     cache: Arc<Cache>,
     covers: PathBuf,
@@ -138,6 +173,7 @@ impl Core {
         Ok(Arc::new(Self {
             library: Mutex::new(Library::open(&database)?),
             syncing: Mutex::new(Library::open(&database)?),
+            adding: Mutex::new(Library::open(&database)?),
             session: Mutex::new(None),
             cache: Arc::new(Cache::open(Path::new(cache).join("tracks"))?),
             covers,
@@ -193,6 +229,7 @@ impl Core {
                 artists: owned(track.artists()),
                 main_artist: track.main_artist().unwrap_or_default().to_owned(),
                 genres: owned(track.genres()),
+                genre: track.genre.clone().unwrap_or_default(),
                 track_number: track.track_number.unwrap_or(0),
                 duration_ms: track.duration_ms,
                 file: track.file.into(),
@@ -249,13 +286,20 @@ impl Core {
         Ok(found.into_iter().map(|track| track.file.into()).collect())
     }
 
-    pub fn set_liked(&self, file: &str, liked: bool) -> Result<()> {
-        Ok(lock(&self.library).set_liked(&name(file)?, liked)?)
+    pub fn set_liked(&self, files: Vec<String>, liked: bool) -> Result<()> {
+        let mut library = lock(&self.library);
+        for file in &files {
+            library.set_liked(&name(file)?, liked)?;
+        }
+        Ok(())
     }
 
     pub fn playlists(&self) -> Result<Vec<SongList>> {
         let playlists = lock(&self.library).playlists()?;
+        let session = self.session().ok();
+        let page = |album: &String| Some(session.as_ref()?.catbox.album_url(album));
         let list = |playlist: Playlist| SongList {
+            page: playlist.shared.as_ref().and_then(page),
             id: playlist.id,
             name: playlist.name,
             files: playlist.tracks.into_iter().map(String::from).collect(),
@@ -272,6 +316,87 @@ impl Core {
         self.edit_playlist(id, |playlist| playlist.name = name.to_owned())
     }
 
+    /// Makes a page on catbox with what is in the playlist now, or brings it up
+    /// to date. Returns its address; anyone who has it can listen.
+    pub fn share_playlist(&self, id: &str) -> Result<String> {
+        let session = self.session()?;
+        Ok(lock(&self.syncing).share_playlist(id, &session.catbox)?)
+    }
+
+    /// Brings that page up to date, if there is one.
+    pub fn refresh_page(&self, id: &str) -> Result<()> {
+        let session = self.session()?;
+        let mut library = lock(&self.syncing);
+        let playlist = library.playlists()?.into_iter().find(|p| p.id == id);
+        let Some(playlist) = playlist.filter(|p| p.shared.is_some()) else {
+            return Ok(());
+        };
+        let mut known = false;
+        for file in &playlist.tracks {
+            known = known || library.track(file)?.is_some();
+        }
+        // Without its last song there is nothing to show; the page stays as it was.
+        if known {
+            library.share_playlist(id, &session.catbox)?;
+        }
+        Ok(())
+    }
+
+    /// The file that came from an address on another site, if it is still in
+    /// the library. Sites may give other bytes each time.
+    pub fn imported(&self, url: &str) -> Result<Option<String>> {
+        let library = lock(&self.library);
+        let file: Option<FileName> = library.setting(&format!("imported.0.{url}"))?;
+        Ok(match file {
+            Some(file) => library.track(&file)?.map(|t| t.file.into()),
+            None => None,
+        })
+    }
+
+    pub fn remember_import(&self, url: &str, file: &str) -> Result<()> {
+        let name = format!("imported.0.{url}");
+        Ok(lock(&self.library).set_setting(&name, &self::name(file)?)?)
+    }
+
+    /// Deletes that page.
+    pub fn stop_sharing(&self, id: &str) -> Result<()> {
+        let session = self.session()?;
+        Ok(lock(&self.syncing).stop_sharing(id, &session.catbox)?)
+    }
+
+    /// The public address of a track.
+    pub fn link(&self, file: &str) -> Result<String> {
+        Ok(self.session()?.catbox.file_url(&name(file)?))
+    }
+
+    /// Changes what a track is called in the library. The title stays if the
+    /// new one is empty.
+    pub fn edit(
+        &self,
+        file: &str,
+        title: &str,
+        artist: &str,
+        album: &str,
+        genre: &str,
+    ) -> Result<()> {
+        let given = |text: &str| Some(text.trim().to_owned()).filter(|t| !t.is_empty());
+        let mut track = self.track(file)?;
+        track.title = given(title).unwrap_or(track.title);
+        track.artist = given(artist);
+        track.album = given(album);
+        track.genre = Some(genre.trim().to_owned());
+        Ok(lock(&self.library).update_track(&track)?)
+    }
+
+    /// Takes tracks out of the library on all devices. The files stay on catbox.
+    pub fn remove(&self, files: Vec<String>) -> Result<()> {
+        let mut library = lock(&self.library);
+        for file in &files {
+            library.remove_track(&name(file)?)?;
+        }
+        Ok(())
+    }
+
     /// Its tracks stay in the library. If it is public, its page on catbox is
     /// deleted first.
     pub fn remove_playlist(&self, id: &str) -> Result<()> {
@@ -284,18 +409,71 @@ impl Core {
         Ok(library.remove_playlist(id)?)
     }
 
-    pub fn add_to_playlist(&self, id: &str, file: &str) -> Result<()> {
-        let file = name(file)?;
+    pub fn add_to_playlist(&self, id: &str, files: Vec<String>) -> Result<()> {
+        let files = names(&files)?;
         self.edit_playlist(id, |playlist| {
-            if !playlist.tracks.contains(&file) {
-                playlist.tracks.push(file);
+            for file in files {
+                if !playlist.tracks.contains(&file) {
+                    playlist.tracks.push(file);
+                }
             }
         })
     }
 
-    pub fn remove_from_playlist(&self, id: &str, file: &str) -> Result<()> {
+    pub fn remove_from_playlist(&self, id: &str, files: Vec<String>) -> Result<()> {
+        let files = names(&files)?;
+        self.edit_playlist(id, |playlist| {
+            playlist.tracks.retain(|t| !files.contains(t))
+        })
+    }
+
+    /// Puts a track before another one, or at the end.
+    pub fn move_in_playlist(&self, id: &str, file: &str, before: Option<String>) -> Result<()> {
         let file = name(file)?;
-        self.edit_playlist(id, |playlist| playlist.tracks.retain(|t| *t != file))
+        let before = before.as_deref().map(name).transpose()?;
+        self.edit_playlist(id, |playlist| {
+            if before.as_ref() == Some(&file) || !playlist.tracks.contains(&file) {
+                return;
+            }
+            playlist.tracks.retain(|t| *t != file);
+            let place = playlist
+                .tracks
+                .iter()
+                .position(|t| Some(t) == before.as_ref());
+            let place = place.unwrap_or(playlist.tracks.len());
+            playlist.tracks.insert(place, file);
+        })
+    }
+
+    /// Uploads a file and adds it to the library. Without tags it is called like
+    /// the file. The file is also kept
+    /// to be played, as long as all those kept take up no more than `max_bytes`.
+    pub fn add(&self, path: &str, max_bytes: u64, progress: Arc<dyn Progress>) -> Result<Added> {
+        let session = self.session()?;
+        let path = Path::new(path);
+        // In whole percents, so that the screen is not drawn for each piece.
+        let last = AtomicU32::new(u32::MAX);
+        let watch = move |done: f32| {
+            let percent = (done * 100.0) as u32;
+            if last.swap(percent, Ordering::Relaxed) != percent {
+                progress.sent(done);
+            }
+        };
+        let outcome = lock(&self.adding).upload_watched(path, &session.catbox, watch)?;
+        if let AddOutcome::Added(track) = &outcome {
+            // Without the copy the track is simply downloaded later.
+            let _ = self.cache.add_local(path, track, max_bytes);
+        }
+        Ok(match outcome {
+            AddOutcome::Added(track) => Added {
+                file: track.file.into(),
+                new: true,
+            },
+            AddOutcome::AlreadyThere(track) => Added {
+                file: track.file.into(),
+                new: false,
+            },
+        })
     }
 
     /// Counts towards the statistics, which all devices share.
@@ -378,6 +556,30 @@ impl Core {
         let lines = lyrics::parse(&text.unwrap_or_default());
         Ok(lines.into_iter().map(line).collect())
     }
+
+    /// Asks the lyrics database, which is told these words only.
+    pub fn find_lyrics(&self, query: &str) -> Result<Vec<OfferedLyrics>> {
+        let found = Finder::new()?.search(query)?;
+        let offer = |found: lyrics::Found| OfferedLyrics {
+            title: found.title,
+            artist: found.artist,
+            album: found.album,
+            duration_ms: (found.seconds * 1000.0) as u64,
+            timed: found.synced,
+            text: found.text,
+        };
+        Ok(found.into_iter().map(offer).collect())
+    }
+
+    /// Lyrics that were added to a track, not those in its file.
+    pub fn has_added_lyrics(&self, file: &str) -> Result<bool> {
+        Ok(lock(&self.library).lyrics(&name(file)?)?.is_some())
+    }
+
+    /// Nothing takes back what was added.
+    pub fn set_lyrics(&self, file: &str, text: Option<String>) -> Result<()> {
+        Ok(lock(&self.library).set_lyrics(&name(file)?, text.as_deref())?)
+    }
 }
 
 impl Core {
@@ -402,12 +604,10 @@ impl Core {
     }
 
     fn edit_playlist(&self, id: &str, edit: impl FnOnce(&mut Playlist)) -> Result<()> {
-        let mut library = lock(&self.library);
-        let mut playlists = library.playlists()?;
-        let playlist = playlists.iter_mut().find(|playlist| playlist.id == id);
-        let playlist = playlist.ok_or_else(|| Failure::Unknown("the playlist".into()))?;
-        edit(playlist);
-        Ok(library.save_playlist(playlist)?)
+        match lock(&self.library).edit_playlist(id, edit)? {
+            true => Ok(()),
+            false => Err(Failure::Unknown("the playlist".into())),
+        }
     }
 }
 
@@ -446,14 +646,22 @@ fn name(file: &str) -> Result<FileName> {
     Ok(file.parse()?)
 }
 
+fn names(files: &[String]) -> Result<Vec<FileName>> {
+    files.iter().map(|file| name(file)).collect()
+}
+
 fn ids(tracks: &[Track]) -> Vec<String> {
     tracks.iter().map(|t| t.file.to_string()).collect()
 }
 
 /// FNV-1a, which stays the same from version to version, unlike std's hasher.
 fn hash(text: &str) -> u64 {
-    text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    hash_bytes(text.as_bytes())
+}
+
+fn hash_bytes(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
     })
 }
 

@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What is on the icon. Android 13 and newer also draw it in one color, which they
+     take from the wallpaper, and notifications do in white. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:scaleX="0.22"
+        android:scaleY="0.22"
+        android:translateX="6.48"
+        android:translateY="10.12">
+        <!-- Headphones with the ears of a cat -->
+        <path
+            android:pathData="M122,246 V216 C122,158 160,122 216,122 C272,122 310,158 310,216 V246"
+            android:strokeWidth="22"
+            android:strokeColor="#ffb53e" />
+        <path
+            android:fillColor="#ffb53e"
+            android:pathData="M134,164 L142,98 Q145,88 154,94 L200,124 Z M298,164 L290,98 Q287,88 278,94 L232,124 Z"
+            android:strokeWidth="8"
+            android:strokeColor="#ffb53e"
+            android:strokeLineJoin="round" />
+        <path
+            android:fillColor="#ffb53e"
+            android:pathData="M120,222 h6 a20,20 0 0 1 20,20 v46 a20,20 0 0 1 -20,20 h-6 a20,20 0 0 1 -20,-20 v-46 a20,20 0 0 1 20,-20 Z M306,222 h6 a20,20 0 0 1 20,20 v46 a20,20 0 0 1 -20,20 h-6 a20,20 0 0 1 -20,-20 v-46 a20,20 0 0 1 20,-20 Z" />
+        <!-- Play -->
+        <path
+            android:fillColor="#fffaf0"
+            android:pathData="M192,206 L262,246 Q270,251 262,256 L192,296 Q183,300 183,290 V212 Q183,202 192,206 Z" />
+    </group>
+</vector>

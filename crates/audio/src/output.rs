@@ -8,8 +8,8 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample, StreamConfig};
 use rtrb::{Consumer, Producer, RingBuffer};
 
-use crate::equalizer::{BANDS, Equalizer, STEP_FRAMES};
 use crate::{Error, Result};
+use catbox_sound::equalizer::{BANDS, Equalizer, STEP_FRAMES};
 
 /// How long the system may take to open a device, and how many of its calls may
 /// hang at a time.

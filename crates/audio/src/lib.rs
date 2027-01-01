@@ -7,7 +7,6 @@
 
 mod decode;
 mod engine;
-mod equalizer;
 mod loudness;
 mod output;
 mod resample;
@@ -17,10 +16,11 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
-pub use equalizer::{BANDS, FREQUENCIES, MAX_BAND_GAIN};
-pub use loudness::{Loudness, measure};
+pub use catbox_sound::{BANDS, FREQUENCIES, Loudness, MAX_BAND_GAIN, PRESETS};
+pub use loudness::measure;
 pub use symphonia::core::io::MediaSource;
 
+use catbox_sound::equalizer;
 use engine::{Command, Engine};
 use output::{Clock, Output, Shared};
 
@@ -41,7 +41,7 @@ pub enum Error {
     #[error("resampling: {0}")]
     Resample(String),
     #[error("measuring loudness: {0}")]
-    Loudness(String),
+    Loudness(#[from] catbox_sound::Error),
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;

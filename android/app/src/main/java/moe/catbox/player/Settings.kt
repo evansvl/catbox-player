@@ -7,6 +7,7 @@ import androidx.compose.runtime.setValue
 import androidx.core.content.edit
 import kotlin.properties.ReadWriteProperty
 import kotlin.reflect.KProperty
+import uniffi.catbox_mobile.Leveling
 
 enum class By(val title: String) { Artist("Artist"), Name("Name"), Added("Added"), Tracks("Tracks") }
 
@@ -21,6 +22,17 @@ class Settings(context: Context) {
     var autoLyrics by keep("auto_lyrics", false, String::toBoolean)
     var updates by keep("updates", true, String::toBoolean)
     var cacheLimit by keep("cache_limit", 2_500_000_000, String::toLong)
+    var leveling by keep("leveling", Leveling.OFF, Leveling::valueOf)
+    /** In dB, for every song. */
+    var preamp by keep("preamp", 0f, String::toFloat)
+    /** In seconds. */
+    var crossfade by keep("crossfade", 0, String::toInt)
+    var equalizer by keep("equalizer", false, String::toBoolean)
+    var bands by keep("bands", List(10) { 0f }, { it.joinToString(" ") }) { text -> text.split(' ').map(String::toFloat) }
+    /** Shared playlists whose public pages have to be brought up to date. */
+    var stalePages by keep("stale_pages", emptySet<String>(), { it.joinToString(" ") }) { text ->
+        text.split(' ').filter { it != "" }.toSet()
+    }
     var songs by keepShown("songs", Shown(By.Artist))
     var albums by keepShown("albums", Shown(By.Artist))
     var artists by keepShown("artists", Shown(By.Name, grid = false))

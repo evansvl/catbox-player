@@ -290,6 +290,11 @@ impl Library {
         self.store.put(PLAYLIST, &playlist.id, Some(playlist))
     }
 
+    /// Changes a playlist as it is now. Returns whether it is there.
+    pub fn edit_playlist(&mut self, id: &str, edit: impl FnOnce(&mut Playlist)) -> Result<bool> {
+        self.store.edit(PLAYLIST, id, edit)
+    }
+
     pub fn remove_playlist(&mut self, id: &str) -> Result<()> {
         self.store.put(PLAYLIST, id, None::<&Playlist>)
     }
@@ -313,7 +318,7 @@ impl Library {
     pub fn share_playlist(&mut self, id: &str, catbox: &Catbox) -> Result<String> {
         let missing = || Error::Invalid("the playlist is gone".into());
         let find = |p: &Playlist| p.id == id;
-        let mut playlist = self
+        let playlist = self
             .playlists()?
             .into_iter()
             .find(find)
@@ -341,22 +346,24 @@ impl Library {
         }
         let album = catbox.create_album(&playlist.name, &list, &files)?;
         let url = catbox.album_url(&album);
-        playlist.shared = Some(album);
-        self.save_playlist(&playlist)?;
+        // It may have been changed or deleted while catbox was at it.
+        if !self.edit_playlist(id, |p| p.shared = Some(album.clone()))? {
+            let _ = catbox.delete_album(&album);
+            return Err(missing());
+        }
         Ok(url)
     }
 
     /// Deletes the public album of a playlist. Its tracks stay on catbox.
     pub fn stop_sharing(&mut self, id: &str, catbox: &Catbox) -> Result<()> {
         let playlist = self.playlists()?.into_iter().find(|p| p.id == id);
-        if let Some(mut playlist) = playlist
-            && let Some(album) = playlist.shared.take()
-        {
+        if let Some(album) = playlist.and_then(|p| p.shared) {
             match catbox.delete_album(&album) {
                 // Gone already.
-                Ok(()) | Err(Error::Rejected { .. }) => self.save_playlist(&playlist)?,
+                Ok(()) | Err(Error::Rejected { .. }) => {}
                 Err(error) => return Err(error),
             }
+            self.edit_playlist(id, |p| p.shared = None)?;
         }
         Ok(())
     }

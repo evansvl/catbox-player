@@ -13,8 +13,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
@@ -104,7 +102,7 @@ fun SettingsScreen(model: PlayerModel) = Page("Settings", model.places::back) {
                 listOf(GB, 5 * GB / 2, 5 * GB, 10 * GB, 20 * GB, 50 * GB).forEach { size ->
                     val choose = { settings.cacheLimit = size; choosing = false }
                     Row(
-                        Modifier.fillMaxWidth().clip(CircleShape).selectable(settings.cacheLimit == size, onClick = choose),
+                        Modifier.fillMaxWidth().clip(Look.pill).selectable(settings.cacheLimit == size, onClick = choose),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         RadioButton(settings.cacheLimit == size, choose)
@@ -130,12 +128,14 @@ fun SettingsScreen(model: PlayerModel) = Page("Settings", model.places::back) {
 fun StatsScreen(model: PlayerModel) = Page("Listening stats", model.places::back) {
     var span by rememberSaveable { mutableStateOf(Span.MONTH) }
     var stats by remember { mutableStateOf<Stats?>(null) }
-    LaunchedEffect(span) { stats = model.stats(span) }
-    Row(Modifier.clip(CircleShape).background(Look.bar).padding(4.dp)) {
+    // With what was heard on the other devices by now.
+    LaunchedEffect(Unit) { model.lookNow() }
+    LaunchedEffect(span, model.changes) { stats = model.stats(span) }
+    Row(Modifier.clip(Look.pill).background(Look.bar).padding(4.dp)) {
         listOf(Span.MONTH to "This month", Span.YEAR to "This year", Span.ALL to "All time").forEach { (one, name) ->
             val on = one == span
             Box(
-                Modifier.weight(1f).height(40.dp).clip(CircleShape)
+                Modifier.weight(1f).height(40.dp).clip(Look.pill)
                     .background(if (on) Look.accent.copy(alpha = 0.2f) else Color.Transparent)
                     .selectable(on) { span = one },
                 Alignment.Center,
@@ -160,7 +160,7 @@ fun StatsScreen(model: PlayerModel) = Page("Listening stats", model.places::back
 
 @Composable
 private fun Number(value: String, name: String, modifier: Modifier) = Column(
-    modifier.clip(RoundedCornerShape(24.dp)).background(Look.bar).padding(16.dp, 14.dp)
+    modifier.clip(rounded(24)).background(Look.bar).padding(16.dp, 14.dp)
 ) {
     Line(value, Look.text, FontWeight.SemiBold, 20)
     Line(name, Look.dim, size = 13)
@@ -168,8 +168,7 @@ private fun Number(value: String, name: String, modifier: Modifier) = Column(
 
 @Composable
 private fun Top(title: String, all: List<Heard>, about: (Heard) -> Triple<String, String, String?>?) {
-    // Those only begun do not belong to the top.
-    val list = all.filter { it.plays > 0u }.take(10)
+    val list = all.take(10)
     if (list.isEmpty()) return
     val most = list.maxOf { it.plays }.toFloat()
     Group(title) { list.forEach { heard ->
@@ -181,7 +180,7 @@ private fun Top(title: String, all: List<Heard>, about: (Heard) -> Triple<String
                 Line(details, Look.dim, size = 13)
                 Box(
                     Modifier.padding(top = 5.dp).fillMaxWidth(heard.plays.toFloat() / most).height(3.dp)
-                        .background(Look.accent, CircleShape)
+                        .background(Look.accent, Look.pill)
                 )
             }
             Text("${heard.plays}", color = Look.dim, fontSize = 14.sp)
@@ -191,7 +190,7 @@ private fun Top(title: String, all: List<Heard>, about: (Heard) -> Triple<String
 
 /** A page with a big title, as those outside the library have. */
 @Composable
-private fun Page(title: String, back: () -> Unit, content: @Composable ColumnScope.() -> Unit) = Column {
+fun Page(title: String, back: () -> Unit, content: @Composable ColumnScope.() -> Unit) = Column {
     IconButton(back, Modifier.padding(12.dp, 8.dp)) { Icon(Icons.back, "Back") }
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp, 0.dp, 16.dp, 24.dp)) {
         Text(title, Modifier.padding(4.dp, 20.dp), fontSize = 34.sp, fontWeight = FontWeight.Bold)
@@ -200,22 +199,22 @@ private fun Page(title: String, back: () -> Unit, content: @Composable ColumnSco
 }
 
 @Composable
-private fun Group(title: String, entries: @Composable ColumnScope.() -> Unit) {
+fun Group(title: String, entries: @Composable ColumnScope.() -> Unit) {
     Text(title, Modifier.padding(6.dp, 22.dp, 6.dp, 10.dp), Look.accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp)).background(Look.bar).padding(vertical = 4.dp),
+        Modifier.fillMaxWidth().clip(rounded(26)).background(Look.bar).padding(vertical = 4.dp),
         content = entries,
     )
 }
 
 @Composable
-private fun Entry(
+fun Entry(
     icon: ImageVector, title: String, details: String, click: () -> Unit, control: (@Composable () -> Unit)? = null,
 ) = Row(
     Modifier.fillMaxWidth().clickable(onClick = click).padding(16.dp, 14.dp),
     verticalAlignment = Alignment.CenterVertically,
 ) {
-    Box(Modifier.size(46.dp).background(Look.background, RoundedCornerShape(15.dp)), Alignment.Center) {
+    Box(Modifier.size(46.dp).background(Look.background, rounded(15)), Alignment.Center) {
         Icon(icon, null, Modifier.size(22.dp))
     }
     Column(Modifier.weight(1f).padding(start = 16.dp, end = 8.dp)) {

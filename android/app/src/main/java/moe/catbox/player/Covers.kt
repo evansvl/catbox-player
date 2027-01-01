@@ -17,21 +17,33 @@ class Covers(private val app: App) {
 
     private val tints = java.util.concurrent.ConcurrentHashMap<String, Color>()
 
-    fun readyTint(file: String?): Color = file?.let(tints::get) ?: Look.raised
+    fun readyTint(file: String?): Color? = file?.let(tints::get)
 
     /** A dark color that goes with the cover. */
-    suspend fun tint(file: String): Color = tints[file] ?: withContext(Dispatchers.Default) {
-        val cover = get(file, SMALL) ?: return@withContext Look.raised
+    suspend fun tint(file: String): Color? = tints[file] ?: withContext(Dispatchers.Default) {
+        val (hue, strong, _) = liveliest(file) ?: return@withContext null
+        Color.hsv(hue, strong.coerceAtMost(0.65f), 0.36f).also { tints[file] = it }
+    }
+
+    /** The color of a cover that stands out, if it has one. */
+    suspend fun vivid(file: String, onLight: Boolean): Color? = withContext(Dispatchers.Default) {
+        val (hue, strong, bright) = liveliest(file) ?: return@withContext null
+        if (strong < 0.25f || bright < 0.2f) return@withContext null
+        if (onLight) Color.hsv(hue, strong.coerceAtLeast(0.6f), 0.55f) else Color.hsv(hue, strong.coerceIn(0.4f, 0.7f), 0.95f)
+    }
+
+    /** Hue, strength and brightness of the color that stands for the whole. */
+    private suspend fun liveliest(file: String): FloatArray? {
+        val cover = get(file, SMALL) ?: return null
         val hsv = FloatArray(3)
         val pixels = IntArray(64)
         Bitmap.createScaledBitmap(cover, 8, 8, true).getPixels(pixels, 0, 8, 0, 0, 8, 8)
-        // The liveliest one stands for the whole.
         val best = pixels.maxBy {
             android.graphics.Color.colorToHSV(it, hsv)
             hsv[1] * hsv[2]
         }
         android.graphics.Color.colorToHSV(best, hsv)
-        Color.hsv(hsv[0], hsv[1].coerceAtMost(0.65f), 0.36f).also { tints[file] = it }
+        return hsv
     }
 
     fun ready(file: String, size: Int): Bitmap? = memory.get("$size $file")

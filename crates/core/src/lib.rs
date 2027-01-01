@@ -10,6 +10,8 @@ mod crypto;
 pub mod download;
 mod error;
 mod http;
+pub mod imported;
+pub mod leveling;
 pub mod library;
 pub mod lyrics;
 pub mod media;

@@ -26,9 +26,8 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -75,13 +74,13 @@ private class Tile(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TabScreen(model: PlayerModel, menu: (Song) -> Unit) =
-    PullToRefreshBox(model.syncing, model::sync, Modifier.fillMaxSize()) {
+    PullToRefreshBox(model.pulled, model::sync, Modifier.fillMaxSize()) {
         val tab = model.places.tab
         when {
             !model.loaded -> {}
             // Playlists can be made before there is music.
             model.songs.isEmpty() && tab != Tab.Playlists ->
-                Empty(tab.chosen, "No music yet", "Add songs on your computer, then pull down to sync")
+                Empty(tab.chosen, "No music yet", "Add songs with the plus above, or on your computer and then pull down to sync")
             else -> when (tab) {
                 Tab.Home -> HomeScreen(model)
                 Tab.Albums -> AlbumsTab(model)
@@ -161,7 +160,7 @@ private fun PlaylistsTab(model: PlayerModel) = Box(Modifier.fillMaxSize()) {
     }
     FloatingActionButton(
         { naming = true }, Modifier.align(Alignment.BottomEnd).padding(20.dp).size(64.dp),
-        RoundedCornerShape(20.dp), Look.accent, Look.background,
+        rounded(20), Look.accent, Look.background,
     ) { Icon(Icons.plus, "New playlist", Modifier.size(26.dp)) }
     menu?.let { list -> PlaylistMenu(model, list) { menu = null } }
     if (naming) NameDialog("New playlist", "", "Create", { naming = false }, model::createPlaylist)
@@ -184,7 +183,7 @@ private fun Toolbar(shown: Shown, change: (Shown) -> Unit, choices: List<By>, gr
 ) {
     var open by remember { mutableStateOf(false) }
     Row(
-        Modifier.height(44.dp).clip(CircleShape).background(Look.bar),
+        Modifier.height(44.dp).clip(Look.pill).background(Look.bar),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box {
@@ -206,11 +205,11 @@ private fun Toolbar(shown: Shown, change: (Shown) -> Unit, choices: List<By>, gr
             Icon(Icons.arrowUp, "Turn around", Modifier.size(18.dp).rotate(if (shown.turned) 180f else 0f))
         }
     }
-    if (grids) Row(Modifier.clip(CircleShape).background(Look.bar).padding(4.dp)) {
+    if (grids) Row(Modifier.clip(Look.pill).background(Look.bar).padding(4.dp)) {
         listOf(false to Icons.rows, true to Icons.grid).forEach { (grid, icon) ->
             val on = shown.grid == grid
             Box(
-                Modifier.size(46.dp, 36.dp).clip(CircleShape)
+                Modifier.size(46.dp, 36.dp).clip(Look.pill)
                     .background(if (on) Look.accent.copy(alpha = 0.2f) else Color.Transparent)
                     .selectable(on) { change(shown.copy(grid = grid)) },
                 Alignment.Center,
@@ -226,10 +225,10 @@ private fun Toolbar(shown: Shown, change: (Shown) -> Unit, choices: List<By>, gr
 private fun Shelf(
     name: String, icon: ImageVector, back: Color, front: Color, modifier: Modifier, open: () -> Unit,
 ) = Box(
-    modifier.height(116.dp).clip(RoundedCornerShape(26.dp)).background(back).clickable(onClick = open)
+    modifier.height(116.dp).clip(rounded(26)).background(back).clickable(onClick = open)
 ) {
     Icon(icon, null, Modifier.align(Alignment.BottomEnd).offset(18.dp, 18.dp).size(88.dp), front.copy(alpha = 0.18f))
-    Box(Modifier.padding(16.dp).size(36.dp).background(front, CircleShape), Alignment.Center) {
+    Box(Modifier.padding(16.dp).size(36.dp).background(front, Look.pill), Alignment.Center) {
         Icon(icon, null, Modifier.size(20.dp), back)
     }
     Text(
@@ -259,7 +258,7 @@ private fun Tiles(
 
 @Composable
 private fun GridTile(model: PlayerModel, tile: Tile, round: Boolean) = Column(
-    Modifier.clip(RoundedCornerShape(24.dp)).clickable { model.places.open(tile.place) },
+    Modifier.clip(rounded(24)).clickable { model.places.open(tile.place) },
     horizontalAlignment = if (round) Alignment.CenterHorizontally else Alignment.Start,
 ) {
     Box {
@@ -286,14 +285,14 @@ private fun GridTile(model: PlayerModel, tile: Tile, round: Boolean) = Column(
 private fun androidx.compose.foundation.layout.BoxScope.Badge(
     icon: ImageVector, name: String, place: Alignment, click: () -> Unit,
 ) = Box(
-    Modifier.align(place).padding(8.dp).size(40.dp).clip(RoundedCornerShape(14.dp))
+    Modifier.align(place).padding(8.dp).size(40.dp).clip(rounded(14))
         .background(Look.background.copy(alpha = 0.6f)).clickable(onClick = click),
     Alignment.Center,
 ) { Icon(icon, name, Modifier.size(18.dp)) }
 
 @Composable
 private fun RowTile(model: PlayerModel, tile: Tile, round: Boolean) = Row(
-    Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { model.places.open(tile.place) }
+    Modifier.fillMaxWidth().clip(rounded(16)).clickable { model.places.open(tile.place) }
         .padding(4.dp, 7.dp),
     verticalAlignment = Alignment.CenterVertically,
 ) {
@@ -347,7 +346,7 @@ fun PlaceScreen(model: PlayerModel, place: Place, menu: (Song) -> Unit) = Column
         Place.Liked -> Empty(Icons.heart, "Nothing here yet", "Tap the heart of a song you like")
         else -> Empty(Icons.playlist, "Nothing here yet", "Add songs from their menu")
     }
-    Songs(model, songs, menu, numbered = place is Place.Album) {
+    Songs(model, songs, menu, numbered = place is Place.Album, list = list) {
         Row(Modifier.padding(start = 4.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             val rounding = if (place is Place.Artist) 62.dp else 24.dp
             Cover(songs[0].file, Covers.TILE, rounding, Modifier.size(124.dp))
@@ -380,7 +379,7 @@ fun SearchScreen(model: PlayerModel, menu: (Song) -> Unit) = Column(Modifier.ime
     LaunchedEffect(Unit) { if (query == "") focus.requestFocus() }
     LaunchedEffect(query, model.songs) { found = if (query.isBlank()) null else model.search(query) }
     Row(
-        Modifier.fillMaxWidth().padding(16.dp, 8.dp).height(56.dp).clip(CircleShape).background(Look.raised)
+        Modifier.fillMaxWidth().padding(16.dp, 8.dp).height(56.dp).clip(Look.pill).background(Look.raised)
             .padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -407,21 +406,43 @@ private fun Songs(
     songs: List<Song>,
     menu: (Song) -> Unit,
     numbered: Boolean = false,
+    list: SongList? = null,
     head: (@Composable () -> Unit)? = null,
-) = LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 6.dp, bottom = 12.dp)) {
+) {
+    // Follows the finger before the library knows.
+    var order by remember(songs) { mutableStateOf(songs) }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 6.dp, bottom = 12.dp)) {
     head?.let { item { Box(Modifier.padding(horizontal = 16.dp)) { it() } } }
-    itemsIndexed(songs, { _, song -> song.file }) { place, song ->
+    itemsIndexed(order, { _, song -> song.file }) { place, song ->
+        val marking = model.marked.isNotEmpty()
         SongRow(
-            song, model.current == song.file, { menu(song) },
+            song, model.current == song.file, { menu(song) }, { model.mark(song) },
             number = if (numbered) song.trackNumber.toInt() else null,
-        ) { model.play(songs, place) }
+            marked = if (marking) song.file in model.marked else null,
+            handle = if (!marking || list == null) null else ({
+                Handle(song.title, {
+                    val at = order.indexOfFirst { it.file == song.file }
+                    if (order != songs) model.move(list, song.file, order.getOrNull(at + 1)?.file)
+                }) { by ->
+                    val at = order.indexOfFirst { it.file == song.file }
+                    val fits = at + by in order.indices
+                    if (fits) order = order.toMutableList().apply { add(at + by, removeAt(at)) }
+                    fits
+                }
+            }),
+        ) { if (marking) model.mark(song) else model.play(order, place) }
+    }
     }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun SongRow(song: Song, current: Boolean, menu: () -> Unit, number: Int?, play: () -> Unit) = Row(
-    Modifier.fillMaxWidth().combinedClickable(onLongClick = menu, onClick = play)
+private fun SongRow(
+    song: Song, current: Boolean, menu: () -> Unit, mark: () -> Unit, number: Int?, marked: Boolean?,
+    handle: (@Composable () -> Unit)?, play: () -> Unit,
+) = Row(
+    Modifier.fillMaxWidth().combinedClickable(onLongClick = mark, onClick = play)
+        .background(if (marked == true) Look.accent.copy(alpha = 0.14f) else Color.Transparent)
         .padding(start = 20.dp, top = 7.dp, bottom = 7.dp),
     verticalAlignment = Alignment.CenterVertically,
 ) {
@@ -433,7 +454,11 @@ private fun SongRow(song: Song, current: Boolean, menu: () -> Unit, number: Int?
     }
     if (song.liked) Icon(Icons.heart, "Liked", Modifier.padding(start = 10.dp).size(13.dp), Look.accent)
     Text(clock(song.durationMs.toLong()), Modifier.padding(start = 10.dp), Look.dim, fontSize = 13.sp)
-    IconButton(menu) { Icon(Icons.more, "More", Modifier.size(20.dp), Look.dim) }
+    if (marked == null) IconButton(menu) { Icon(Icons.more, "More", Modifier.size(20.dp), Look.dim) }
+    else {
+        handle?.invoke()
+        Checkbox(marked, { mark() })
+    }
 }
 
 @Composable

@@ -23,6 +23,8 @@ android {
         versionCode = playerVersion.fold(0) { code, part -> code * 1000 + part }
         ndk { abiFilters += targets }
     }
+    // NewPipe's extractor uses more of Java than old versions of Android have.
+    compileOptions { isCoreLibraryDesugaringEnabled = true }
     buildFeatures {
         compose = true
         buildConfig = true
@@ -132,4 +134,7 @@ dependencies {
     implementation("net.java.dev.jna:jna:5.19.1@aar")
     // Reads the pairing code from the screen of the computer.
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+    // Finds the sound behind links to other sites.
+    implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.27.3")
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
 }

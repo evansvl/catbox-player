@@ -12,11 +12,11 @@ use slint::{
 };
 
 use crate::looks::{self, Frame};
-use crate::style::Style;
 use crate::{
     AboutWindow, ImportWindow, LooksWindow, LyricsWindow, MenuRow, MenuRowKind, MenuSizes,
     MenuWindow, MiniWindow, PairWindow, Popups, SettingsWindow, SoundWindow, StatsWindow, Theme,
 };
+use catbox_look::style::Style;
 
 /// Between the player and a window beside it.
 const GAP: f32 = 8.0;

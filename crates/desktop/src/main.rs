@@ -10,7 +10,6 @@ mod media_keys;
 mod playback;
 mod queue;
 mod secrets;
-mod style;
 mod update;
 mod windows;
 mod worker;

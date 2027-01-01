@@ -1,0 +1,15 @@
+[package]
+name = "catbox-look"
+description = "How the players can look: the format, and the looks that come with them"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

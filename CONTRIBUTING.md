@@ -14,6 +14,8 @@ cargo run --release -p catbox-desktop
 |---|---|
 | `crates/core` | catbox API, database, sync, encryption, downloading tracks to disk |
 | `crates/audio` | audio engine: gapless playback, crossfade, high-quality resampling |
+| `crates/sound` | equalizer and measuring loudness, for both players |
+| `crates/look` | the format of looks, and those that come with the players |
 | `crates/desktop` | the `catbox-player-desktop` player, built with Slint |
 | `crates/mobile` | the core as the Android player sees it, through [UniFFI](https://mozilla.github.io/uniffi-rs/) |
 | `android` | the player for Android, in Kotlin with Jetpack Compose |
@@ -59,7 +61,7 @@ The tests never contact the real catbox. Never put a real `userhash` or pairing 
 
 ## Adding a look
 
-Put a `.conf` file into `crates/desktop/looks` and add it to the list in `crates/desktop/src/looks.rs`. [Gold](crates/desktop/looks/Gold.conf) lists every setting. A picture in the pull request helps.
+Put a `.conf` file into `crates/look/looks` and add it to the list in `crates/look/src/lib.rs`. [Gold](crates/look/looks/Gold.conf) lists every setting. A picture in the pull request helps.
 
 ## Good to know
 

@@ -3,12 +3,10 @@ package moe.catbox.player
 import android.content.Context
 import androidx.annotation.OptIn
 import androidx.core.content.edit
-import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.ShuffleOrder.DefaultShuffleOrder
 import uniffi.catbox_mobile.Song
 
 /** What was playing and what comes after, for when the app starts again. */
@@ -27,7 +25,7 @@ class SavedQueue(context: Context) {
             player.repeatMode = repeat
             player.shuffleModeEnabled = shuffle
             player.setMediaItems(items, index, position)
-            if (order.size == items.size) player.setShuffleOrder(DefaultShuffleOrder(order.toIntArray(), 0))
+            if (order.size == items.size) player.setShuffleOrder(Mixed(order))
         }
     }
 
@@ -36,17 +34,9 @@ class SavedQueue(context: Context) {
     fun exists() = kept.contains(FILES)
 
     fun save(player: Player) {
-        val timeline = player.currentTimeline
-        if (timeline.isEmpty) return
+        if (player.currentTimeline.isEmpty) return
         val files = List(player.mediaItemCount) { player.getMediaItemAt(it).mediaId }
-        val order = mutableListOf<Int>()
-        if (player.shuffleModeEnabled) {
-            var place = timeline.getFirstWindowIndex(true)
-            while (place != C.INDEX_UNSET) {
-                order += place
-                place = timeline.getNextWindowIndex(place, Player.REPEAT_MODE_OFF, true)
-            }
-        }
+        val order = if (player.shuffleModeEnabled) Mixed.of(player) else emptyList()
         kept.edit {
             putString(FILES, files.joinToString(" "))
             putString(ORDER, order.joinToString(" "))

@@ -813,7 +813,7 @@ mod tests {
         rig.listen(9600);
         let mut gains = [0.0; crate::BANDS];
         gains[8] = 12.0;
-        let headroom = crate::equalizer::headroom(&gains);
+        let headroom = catbox_sound::equalizer::headroom(&gains);
         rig.engine.shared.set_bands(&gains, headroom);
         // The tone is far below the band, so only the room made is heard.
         let heard = rig.listen(9600);

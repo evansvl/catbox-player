@@ -1,5 +1,9 @@
 package moe.catbox.player
 
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.LocalActivity
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -11,6 +15,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -22,27 +27,66 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import uniffi.catbox_mobile.LookView
 
-/** The colors of the desktop player's own look. */
+/** What the look in use says, or the desktop player's own. */
 object Look {
-    val background = Color(0xFF111215)
-    val bar = Color(0xFF18191D)
-    val raised = Color(0xFF24252B)
-    val line = Color(0xFF292A31)
-    val text = Color(0xFFE4E4E8)
-    val dim = Color(0xFF9698A3)
-    val accent = Color(0xFFF2B544)
-    val error = Color(0xFFF2777A)
+    private val view get() = App.instance.looks.view
+    /** Of the cover, if the look wants that. */
+    var ofCover by mutableStateOf<Color?>(null)
+
+    val background get() = color(0xFF111215) { it.background[0] }
+    val bar get() = color(0xFF18191D) { it.bar }
+    val raised get() = color(0xFF24252B) { it.raised }
+    val line get() = color(0xFF292A31) { it.line }
+    val text get() = color(0xFFE4E4E8) { it.text }
+    val dim get() = color(0xFF9698A3) { it.dim }
+    val error get() = color(0xFFF2777A) { it.error }
+    val accent get() = ofCover?.takeIf { view?.accentOfCover == true } ?: color(0xFFF2B544) { it.accent }
+    val light get() = view?.light == true
+    val corners get() = view?.corners ?: 1f
+    val textSize get() = view?.textSize ?: 1f
+    val lyricsSize get() = view?.lyricsSize ?: 1f
+    /** For what is a circle or has round ends. */
+    val pill get() = RoundedCornerShape((50 * corners).toInt().coerceIn(0, 50))
+
+    private fun color(usual: Long, of: (LookView) -> UInt) = view?.let { Color(of(it).toInt()) } ?: Color(usual)
+}
+
+fun rounded(size: Int) = RoundedCornerShape((size * Look.corners).dp)
+
+@Composable
+fun PlayerTheme(playing: String?, content: @Composable () -> Unit) {
+    val activity = LocalActivity.current as? ComponentActivity
+    val light = Look.light
+    LaunchedEffect(light) {
+        val clear = android.graphics.Color.TRANSPARENT
+        val bars = if (light) SystemBarStyle.light(clear, clear) else SystemBarStyle.dark(clear)
+        activity?.enableEdgeToEdge(bars, bars)
+    }
+    val wanted = App.instance.looks.view?.accentOfCover == true
+    LaunchedEffect(playing, wanted, light) {
+        Look.ofCover = if (wanted && playing != null) App.instance.covers.vivid(playing, light) else null
+    }
+    val density = LocalDensity.current
+    CompositionLocalProvider(LocalDensity provides Density(density.density, density.fontScale * Look.textSize)) {
+        Colored(content)
+    }
 }
 
 @Composable
-fun PlayerTheme(content: @Composable () -> Unit) = MaterialTheme(
+private fun Colored(content: @Composable () -> Unit) = MaterialTheme(
     colorScheme = darkColorScheme(
         primary = Look.accent,
         onPrimary = Look.background,
@@ -112,6 +156,13 @@ object Icons {
     val info = icon("M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z")
     val storage = icon("M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z")
     val pencil = icon("M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04c.39-.39.39-1.02 0-1.41l-2.34-2.34c-.39-.39-1.02-.39-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z")
+    val share = icon("M18 16.08c-.76 0-1.44.3-1.96.77L8.91 12.7c.05-.23.09-.46.09-.7s-.04-.47-.09-.7l7.05-4.11c.54.5 1.25.81 2.04.81 1.66 0 3-1.34 3-3s-1.34-3-3-3-3 1.34-3 3c0 .24.04.47.09.7L8.04 9.81C7.5 9.31 6.79 9 6 9c-1.66 0-3 1.34-3 3s1.34 3 3 3c.79 0 1.5-.31 2.04-.81l7.12 4.16c-.05.21-.08.43-.08.65 0 1.61 1.31 2.92 2.92 2.92s2.92-1.31 2.92-2.92-1.31-2.92-2.92-2.92z")
+    val link = icon("M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z")
+    val volume = icon("M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z")
+    val drop = icon("M12 2c-5.33 4.55-8 8.48-8 11.8 0 4.98 3.8 8.2 8 8.2s8-3.22 8-8.2c0-3.32-2.67-7.25-8-11.8z")
+    val moon = icon("M12 3c-4.97 0-9 4.03-9 9s4.03 9 9 9 9-4.03 9-9c0-.46-.04-.92-.1-1.36-.98 1.37-2.58 2.26-4.4 2.26-2.98 0-5.4-2.42-5.4-5.4 0-1.81.89-3.42 2.26-4.4-.44-.06-.9-.1-1.36-.1z")
+    val phone = icon("M17 1.01L7 1c-1.1 0-2 .9-2 2v18c0 1.1.9 2 2 2h10c1.1 0 2-.9 2-2V3c0-1.1-.9-1.99-2-1.99zM17 19H7V5h10v14z")
+    val handle = icon("M20 9H4v2h16V9zM4 15h16v-2H4v2z")
     val trash = icon("M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z")
 
     private fun icon(path: String) = ImageVector.Builder(
@@ -130,7 +181,7 @@ fun Cover(file: String?, pixels: Int, rounding: Dp, modifier: Modifier = Modifie
     var picture by remember(file) { mutableStateOf(file?.let { covers.ready(it, pixels) }) }
     LaunchedEffect(file) { if (picture == null && file != null) picture = covers.get(file, pixels) }
     Box(
-        modifier.clip(RoundedCornerShape(rounding)).background(Look.raised),
+        modifier.clip(RoundedCornerShape(rounding * Look.corners)).background(Look.raised),
         contentAlignment = Alignment.Center,
     ) {
         val shown = picture
@@ -147,8 +198,15 @@ fun Cover(file: String?, pixels: Int, rounding: Dp, modifier: Modifier = Modifie
 fun tint(file: String?): Color {
     val covers = App.instance.covers
     var color by remember { mutableStateOf(covers.readyTint(file)) }
-    LaunchedEffect(file) { color = file?.let { covers.tint(it) } ?: Look.raised }
-    return animateColorAsState(color, label = "tint").value
+    LaunchedEffect(file) { color = file?.let { covers.tint(it) } }
+    val shown = color ?: Look.raised
+    // The same color, but one that dark text can be read on.
+    val fitting = if (!Look.light || color == null) shown else {
+        val hsv = FloatArray(3)
+        android.graphics.Color.colorToHSV(shown.toArgb(), hsv)
+        Color.hsv(hsv[0], hsv[1] * 0.45f, 0.93f)
+    }
+    return animateColorAsState(fitting, label = "tint").value
 }
 
 /** A phone on its side is too low for bars above and below. */
@@ -163,3 +221,11 @@ fun clock(ms: Long): String {
 }
 
 fun count(n: Int, one: String) = if (n == 1) "1 $one" else "$n ${one}s"
+
+/** The icon of the app, as launchers show it. */
+@Composable
+fun Logo(size: Dp) = Box(Modifier.size(size).clip(RoundedCornerShape(size * 0.28f))) {
+    Image(painterResource(R.drawable.icon_back), null, Modifier.fillMaxSize())
+    // Launchers cut off a sixth on every side.
+    Image(painterResource(R.drawable.icon_front), null, Modifier.fillMaxSize().graphicsLayer(scaleX = 1.5f, scaleY = 1.5f))
+}
