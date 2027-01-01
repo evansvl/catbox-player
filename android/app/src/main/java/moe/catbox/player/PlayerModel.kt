@@ -175,6 +175,7 @@ class PlayerModel(application: Application) : AndroidViewModel(application) {
             attempt { app.account.save(connect()) }?.let {
                 refresh()
                 signedIn = true
+                app.offline.look()
             }
             busy = false
         }
@@ -200,7 +201,16 @@ class PlayerModel(application: Application) : AndroidViewModel(application) {
 
     suspend fun cacheUsed(): Long? = attempt { app.core.cacheUsed().toLong() }
 
+    /** Keeps only as much music as the limit allows. */
+    suspend fun stopOffline() {
+        settings.offline = false
+        attempt { app.core.trimCache(settings.cacheLimit.toULong(), listOfNotNull(current)) }
+        refresh()
+    }
+
     suspend fun clearCache() {
+        // Or it would all come back.
+        settings.offline = false
         attempt { app.core.trimCache(0uL, listOfNotNull(current)) }
         refresh()
     }

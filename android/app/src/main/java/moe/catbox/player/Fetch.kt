@@ -9,7 +9,11 @@ import android.media.MediaMuxer
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.net.Authenticator
 import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.PasswordAuthentication
+import java.net.Proxy
 import java.net.URI
 import java.net.URL
 import java.nio.ByteBuffer
@@ -22,6 +26,7 @@ import org.schabi.newpipe.extractor.StreamingService.LinkType
 import org.schabi.newpipe.extractor.downloader.Downloader
 import org.schabi.newpipe.extractor.downloader.Request
 import org.schabi.newpipe.extractor.downloader.Response
+import org.schabi.newpipe.extractor.exceptions.ContentNotAvailableException
 import org.schabi.newpipe.extractor.exceptions.ReCaptchaException
 import org.schabi.newpipe.extractor.localization.Localization
 import org.schabi.newpipe.extractor.playlist.PlaylistInfo
@@ -31,6 +36,8 @@ import org.schabi.newpipe.extractor.stream.AudioTrackType
 import org.schabi.newpipe.extractor.stream.DeliveryMethod
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
+import uniffi.catbox_mobile.freeProxy
+import uniffi.catbox_mobile.giveUpProxy
 import uniffi.catbox_mobile.tag
 import uniffi.catbox_mobile.uploadNames
 
@@ -54,10 +61,50 @@ object Fetch {
     private const val PART = 4_000_000L
     private const val MAX_COVER = 800
 
-    private val ready by lazy { NewPipe.init(Web, Localization("en", "US")) }
+    private const val TRIES = 5
+
+    /** An error that another try would not change. */
+    class Final(message: String) : IOException(message)
+
+    /** The address of the file works no longer: it is only for a while, and for one place, which a VPN can change. */
+    private class Expired : IOException("the site answered 403")
+
+    /**
+     * Tries again when the connection breaks, as it often does through a VPN.
+     * It may break any number of times as long as `at` goes on.
+     */
+    private inline fun <T> again(check: () -> Unit = {}, at: () -> Long = { 0 }, most: Int = TRIES, work: () -> T): T {
+        var tries = 0
+        var last = at()
+        while (true) {
+            try {
+                return work()
+            } catch (e: IOException) {
+                if (e is Final || e is Expired) throw e
+                if (at() > last) tries = 0
+                last = at()
+                if (++tries >= if (route.get()?.free == true) 2 else most) throw e
+            }
+            check()
+            Thread.sleep(500L shl tries)
+        }
+    }
+
+    private fun refused(code: Int): IOException = when (code) {
+        403, 410 -> Expired()
+        429, in 500..599 -> IOException("the site answered $code")
+        else -> Final("the site answered $code")
+    }
+
+    private val ready by lazy {
+        Authenticator.setDefault(Login)
+        NewPipe.init(Web, Localization("en", "US"))
+    }
 
     private object Web : Downloader() {
-        override fun execute(request: Request): Response {
+        override fun execute(request: Request): Response = again(most = 3) { ask(request) }
+
+        private fun ask(request: Request): Response {
             val connection = open(request.url())
             try {
                 connection.requestMethod = request.httpMethod()
@@ -80,21 +127,101 @@ object Fetch {
         }
     }
 
+    /** A server of the user that everything here goes through. */
+    class Route(
+        val proxy: Proxy, val host: String, val port: Int, val login: PasswordAuthentication?,
+        /** There are others, so this one is not worth waiting for. */
+        val free: Boolean = false,
+    )
+
+    /** In place of an address: whatever free ones there are. */
+    const val FREE = "free"
+    private const val FREE_TRIES = 4
+
+    /** Does something over the way the user chose. Of free proxies, several are tried. */
+    private fun <T> routed(setting: String, check: () -> Unit = {}, work: () -> T): T {
+        ready
+        try {
+            if (setting != FREE) {
+                route.set(route(setting))
+                return work()
+            }
+            for (i in 1..FREE_TRIES) {
+                check()
+                val address = freeProxy()
+                route.set(route(address, free = true))
+                try {
+                    return work()
+                } catch (e: Exception) {
+                    // Another way would not change these.
+                    if (e is Final || i == FREE_TRIES) throw e
+                    // It may be so only for the country or the address of this one.
+                    if (e is ContentNotAvailableException && i > 1) throw e
+                    giveUpProxy(address)
+                }
+            }
+            throw IllegalStateException()
+        } finally {
+            route.remove()
+        }
+    }
+
+    /** What the user wrote, or null for none. */
+    fun route(text: String, free: Boolean = false): Route? {
+        if (text.isBlank()) return null
+        val address = text.trim().trimEnd('/').let { if ("://" in it) it else "http://$it" }
+        val uri = runCatching { URI(address) }.getOrNull()
+        val kind = when (uri?.scheme?.lowercase()) {
+            "http" -> Proxy.Type.HTTP
+            "socks5", "socks5h" -> Proxy.Type.SOCKS
+            else -> null
+        }
+        val (host, port) = uri?.host to (uri?.port ?: -1)
+        if (kind == null || host == null || port !in 1..65535 || uri?.path != "") {
+            throw Final("Write the proxy as socks5://address:port or http://address:port")
+        }
+        val login = uri.userInfo?.let {
+            PasswordAuthentication(it.substringBefore(':'), it.substringAfter(':', "").toCharArray())
+        }
+        return Route(Proxy(kind, InetSocketAddress.createUnresolved(host, port)), host, port, login, free)
+    }
+
+    /** Throws if nothing comes through. */
+    fun check(setting: String) = routed(setting) {
+        val connection = open("https://www.youtube.com/generate_204")
+        try {
+            if (connection.responseCode != 204) throw refused(connection.responseCode)
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    /** The way for what this thread does now. */
+    private val route = ThreadLocal<Route>()
+
+    private object Login : Authenticator() {
+        override fun getPasswordAuthentication() =
+            route.get()?.takeIf { it.port == requestingPort && it.host == requestingHost }?.login
+    }
+
     private fun open(address: String): HttpURLConnection {
         val url = URL(address)
         // Lists of parts come from outside, and could name files of this phone.
-        if (url.protocol != "https") throw IOException("the address is not a safe one")
-        return (url.openConnection() as HttpURLConnection).apply {
-            connectTimeout = 20_000
-            readTimeout = 20_000
+        if (url.protocol != "https") throw Final("the address is not a safe one")
+        val through = route.get()
+        val connection = if (through == null) url.openConnection() else url.openConnection(through.proxy)
+        return (connection as HttpURLConnection).apply {
+            connectTimeout = if (through?.free == true) 8_000 else 20_000
+            readTimeout = connectTimeout
         }
     }
 
     /** The first link in what another app shares. */
     fun linkIn(text: String): String? = Regex("https?://\\S+").find(text)?.value
 
-    fun find(query: String, site: Site): Found {
-        ready
+    fun find(query: String, site: Site) = routed(App.instance.settings.proxy) { look(query, site) }
+
+    private fun look(query: String, site: Site): Found {
         val link = linkIn(query)
         if (link == null) {
             val service = if (site == Site.YouTube) ServiceList.YouTube else ServiceList.SoundCloud
@@ -121,7 +248,7 @@ object Fetch {
                 }
                 Found(info.name, items.distinctBy { it.url }.take(MOST))
             }
-            else -> throw IOException("This link leads to neither a track nor a playlist")
+            else -> throw Final("This link leads to neither a track nor a playlist")
         }
     }
 
@@ -133,12 +260,21 @@ object Fetch {
 
     /** Downloads a track into a folder, with tags. `going` can throw to stop it. */
     fun fetch(item: Item, folder: File, going: (Float) -> Unit): File {
-        ready
+        return routed(App.instance.settings.proxy, { going(0f) }) {
+            try {
+                fetchOnce(item, folder, going)
+            } catch (_: Expired) {
+                fetchOnce(item, folder, going)
+            }
+        }
+    }
+
+    private fun fetchOnce(item: Item, folder: File, going: (Float) -> Unit): File {
         val info = StreamInfo.getInfo(NewPipe.getServiceByUrl(item.url), item.url)
         val stream = info.audioStreams.filter { it.isUrl && suits(it) }
             // Rather as it was made than in another language.
             .maxWithOrNull(compareBy({ it.audioTrackType == null || it.audioTrackType == AudioTrackType.ORIGINAL }, ::rank))
-            ?: throw IOException("the site gives nothing the player can play")
+            ?: throw Final("the site gives nothing the player can play")
         val file = folder.resolve("track." + if (stream.format == MediaFormat.M4A) "m4a" else "mp3")
         val inParts = stream.deliveryMethod == DeliveryMethod.HLS
         file.outputStream().use { out ->
@@ -172,22 +308,22 @@ object Fetch {
     private fun whole(address: String, out: java.io.OutputStream, going: (Float) -> Unit) {
         var at = 0L
         var size = Long.MAX_VALUE
-        while (at < size) {
+        while (at < size) again({ going(if (size == Long.MAX_VALUE) 0f else at.toFloat() / size) }, { at }) {
             val connection = open(address)
             try {
                 connection.setRequestProperty("User-Agent", BROWSER)
                 connection.setRequestProperty("Range", "bytes=$at-${at + PART - 1}")
                 when (connection.responseCode) {
                     206 -> size = connection.getHeaderField("Content-Range")?.substringAfterLast('/')?.toLongOrNull()
-                        ?: throw IOException("the site gave a strange answer")
+                        ?: throw Final("the site gave a strange answer")
                     // All of it after all.
                     200 -> {
-                        if (at > 0) throw IOException("the site gave a strange answer")
+                        if (at > 0) throw Final("the site gave a strange answer")
                         size = connection.contentLengthLong.takeIf { it > 0 } ?: Long.MAX_VALUE
                     }
-                    else -> throw IOException("the site answered ${connection.responseCode}")
+                    else -> throw refused(connection.responseCode)
                 }
-                if (size != Long.MAX_VALUE && size > MAX_SIZE) throw IOException("the file is too large for catbox")
+                if (size != Long.MAX_VALUE && size > MAX_SIZE) throw Final("the file is too large for catbox")
                 val all = connection.responseCode == 200
                 val before = at
                 connection.inputStream.use { from ->
@@ -195,9 +331,13 @@ object Fetch {
                     while (true) {
                         val n = from.read(buffer)
                         if (n < 0) break
-                        out.write(buffer, 0, n)
+                        try {
+                            out.write(buffer, 0, n)
+                        } catch (_: IOException) {
+                            throw Final("the file could not be written")
+                        }
                         at += n
-                        if (at > MAX_SIZE) throw IOException("the file is too large for catbox")
+                        if (at > MAX_SIZE) throw Final("the file is too large for catbox")
                         if (size != Long.MAX_VALUE) going(at.toFloat() / size)
                     }
                 }
@@ -214,19 +354,19 @@ object Fetch {
 
     private fun parts(address: String, out: java.io.OutputStream, going: (Float) -> Unit) {
         val list = get(address, 5_000_000).decodeToString().lines().map(String::trim)
-        if (list.any { it.startsWith("#EXT-X-KEY") && "METHOD=NONE" !in it }) throw IOException("the site protects this track")
+        if (list.any { it.startsWith("#EXT-X-KEY") && "METHOD=NONE" !in it }) throw Final("the site protects this track")
         if (list.any { it.startsWith("#EXT-X-BYTERANGE") || "BYTERANGE=" in it }) {
-            throw IOException("the site gives nothing the player can play")
+            throw Final("the site gives nothing the player can play")
         }
         // What the parts have in common comes before them.
         val first = list.mapNotNull { Regex("^#EXT-X-MAP:.*URI=\"([^\"]+)\"").find(it)?.groupValues?.get(1) }.distinct()
         val parts = first + list.filter { it != "" && !it.startsWith("#") }
-        if (first.size > 1 || parts.size == first.size || parts.any { ".m3u8" in it }) throw IOException("the site gives nothing the player can play")
+        if (first.size > 1 || parts.size == first.size || parts.any { ".m3u8" in it }) throw Final("the site gives nothing the player can play")
         var size = 0L
         parts.forEachIndexed { i, part ->
-            val data = get(URI(address).resolve(part).toString(), MAX_SIZE)
+            val data = get(URI(address).resolve(part).toString(), MAX_SIZE) { going(i.toFloat() / parts.size) }
             size += data.size
-            if (size > MAX_SIZE) throw IOException("the file is too large for catbox")
+            if (size > MAX_SIZE) throw Final("the file is too large for catbox")
             out.write(data)
             going((i + 1f) / parts.size)
         }
@@ -241,7 +381,7 @@ object Fetch {
             source.setDataSource(file.path)
             val track = (0 until source.trackCount).firstOrNull {
                 source.getTrackFormat(it).getString(Format.KEY_MIME) == Format.MIMETYPE_AUDIO_AAC
-            } ?: throw IOException("the site gives nothing the player can play")
+            } ?: throw Final("the site gives nothing the player can play")
             source.selectTrack(track)
             val target = MediaMuxer(whole.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4).also { muxer = it }
             val to = target.addTrack(source.getTrackFormat(track))
@@ -260,14 +400,16 @@ object Fetch {
             muxer?.release()
             source.release()
         }
-        if (!whole.renameTo(file)) throw IOException("the file could not be written")
+        if (!whole.renameTo(file)) throw Final("the file could not be written")
     }
 
-    private fun get(address: String, most: Long): ByteArray {
+    private fun get(address: String, most: Long, check: () -> Unit = {}) = again(check) { getOnce(address, most) }
+
+    private fun getOnce(address: String, most: Long): ByteArray {
         val connection = open(address)
         try {
             connection.setRequestProperty("User-Agent", BROWSER)
-            if (connection.responseCode != 200) throw IOException("the site answered ${connection.responseCode}")
+            if (connection.responseCode != 200) throw refused(connection.responseCode)
             val out = ByteArrayOutputStream()
             connection.inputStream.use { from ->
                 val buffer = ByteArray(64 * 1024)
@@ -275,7 +417,7 @@ object Fetch {
                     val n = from.read(buffer)
                     if (n < 0) break
                     out.write(buffer, 0, n)
-                    if (out.size() > most) throw IOException("the answer is too long")
+                    if (out.size() > most) throw Final("the answer is too long")
                 }
             }
             return out.toByteArray()

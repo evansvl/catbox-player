@@ -6,12 +6,14 @@ use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 use catbox_core::imported;
 use catbox_core::media::NewTags;
+use catbox_core::proxies::FREE;
 use serde::Deserialize;
 
 const LATEST: &str = "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest";
@@ -139,8 +141,46 @@ pub fn install(dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// yt-dlp, and how it gets to the network.
+#[derive(Clone)]
+pub struct Tool {
+    /// See [`program`].
+    pub program: PathBuf,
+    pub through: Through,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Through {
+    Nothing,
+    /// Free proxies that are found when they are needed.
+    Free,
+    /// See [`proxy`].
+    Own(String),
+}
+
+/// The address of a proxy as yt-dlp wants it. Nothing if there is no text.
+pub fn proxy(text: &str) -> Result<Option<String>> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let (kind, rest) = text.split_once("://").unwrap_or(("http", text));
+    let kind = kind.to_ascii_lowercase();
+    let rest = rest.trim_end_matches('/');
+    let place = rest.rsplit_once('@').map_or(rest, |(_, place)| place);
+    let port = place.rsplit_once(':').filter(|(host, _)| !host.is_empty());
+    let port = port.and_then(|(_, port)| port.parse::<u16>().ok());
+    ensure!(
+        matches!(kind.as_str(), "http" | "socks5" | "socks5h")
+            && port.is_some_and(|port| port > 0)
+            && !rest.contains(|c: char| c.is_whitespace() || c == '/'),
+        "write the proxy as socks5://address:port or http://address:port"
+    );
+    Ok(Some(format!("{kind}://{rest}")))
+}
+
 /// Tracks behind a link, or those found by words.
-pub fn find(program: &Path, query: &str, site: Site) -> Result<Found> {
+pub fn find(tool: &Tool, query: &str, site: Site, stop: &AtomicBool) -> Result<Found> {
     let query = query.trim();
     let is_link = is_link(query);
     let target = match site {
@@ -150,11 +190,11 @@ pub fn find(program: &Path, query: &str, site: Site) -> Result<Found> {
     };
     let most = MOST.to_string();
     let output = run(
-        program,
+        tool,
         &["--flat-playlist", "--playlist-end", &most, "-J"],
         &target,
         Duration::from_secs(120),
-        &AtomicBool::new(false),
+        stop,
         |_| {},
     )?;
     let info: Info = serde_json::from_str(&output).context("yt-dlp gave a strange answer")?;
@@ -228,18 +268,18 @@ fn name_in(url: &str) -> String {
 
 /// Downloads a track into `dir`. Some links turn out to have several.
 pub fn fetch(
-    program: &Path,
+    tool: &Tool,
     item: &Item,
     dir: &Path,
     stop: &AtomicBool,
-    progress: impl Fn(f32) + Send + 'static,
+    progress: impl Fn(f32) + Send + Sync + 'static,
 ) -> Result<Vec<Fetched>> {
     ensure!(is_link(&item.url), "this is not a link");
     let folder = dir.to_str().context("the data folder has a strange name")?;
     let fields = "title,track,artist,artists,creators,album,genre,genres,uploader,channel,extractor_key,filepath";
     let index = item.index.map_or(":".to_owned(), |i| i.to_string());
     let output = run(
-        program,
+        tool,
         &[
             "--progress",
             "--newline",
@@ -289,9 +329,77 @@ pub fn fetch(
     Ok(fetched)
 }
 
-/// Runs yt-dlp and returns what it prints.
+/// Runs yt-dlp and returns what it prints. Of free proxies, several are tried.
 fn run(
+    tool: &Tool,
+    args: &[&str],
+    target: &str,
+    limit: Duration,
+    stop: &AtomicBool,
+    progress: impl Fn(f32) + Send + Sync + 'static,
+) -> Result<String> {
+    const TRIES: u32 = 4;
+    let progress = Arc::new(progress);
+    let is_free = tool.through == Through::Free;
+    let target = match target.split_once("://") {
+        // Strangers could read and change what is not encrypted.
+        Some((kind, rest)) if is_free && kind.eq_ignore_ascii_case("http") => {
+            &format!("https://{rest}")
+        }
+        _ => target,
+    };
+    let mut args = args.to_vec();
+    if is_free {
+        // What came through another one may be the start of another file.
+        args.push("--no-continue");
+    }
+    let run = |proxy: Option<&str>| {
+        let proxies = proxy.map(|proxy| (proxy, if is_free { NOWHERE } else { proxy }));
+        run_through(&tool.program, proxies, &args, target, limit, stop, {
+            let progress = progress.clone();
+            move |done| progress(done)
+        })
+    };
+    match &tool.through {
+        Through::Nothing => return run(None),
+        Through::Own(proxy) => return run(Some(proxy)),
+        Through::Free => {}
+    }
+    let mut tried = 1;
+    loop {
+        let address = FREE.get(stop)?;
+        let result = run(Some(&format!("http://{address}")));
+        let Err(error) = &result else { return result };
+        if tried == TRIES || stop.load(Ordering::Relaxed) || is_hopeless(&error.to_string()) {
+            return result;
+        }
+        FREE.give_up(&address);
+        tried += 1;
+    }
+}
+
+/// Whether another way to the site would not change this error.
+fn is_hopeless(error: &str) -> bool {
+    let error = error.to_lowercase();
+    let signs = [
+        "video unavailable",
+        "private video",
+        "been removed",
+        "unsupported url",
+    ];
+    // These depend on where the proxy is, or on what others did with it.
+    let elsewhere = ["country", "try again later"];
+    signs.iter().any(|sign| error.contains(sign))
+        && !elsewhere.iter().any(|sign| error.contains(sign))
+}
+
+/// Nobody answers there, so that what goes there fails.
+const NOWHERE: &str = "http://127.0.0.1:9";
+
+/// `proxy` is the one for encrypted connections and that for others.
+fn run_through(
     program: &Path,
+    proxy: Option<(&str, &str)>,
     args: &[&str],
     target: &str,
     limit: Duration,
@@ -299,6 +407,14 @@ fn run(
     progress: impl Fn(f32) + Send + 'static,
 ) -> Result<String> {
     let mut command = Command::new(program);
+    if let Some((proxy, others)) = proxy {
+        // Other users could read a password among the arguments.
+        command
+            .env("https_proxy", proxy)
+            .env("http_proxy", others)
+            .env("all_proxy", others);
+        command.env_remove("no_proxy").env_remove("NO_PROXY");
+    }
     let engine = program.with_file_name(ENGINE);
     if engine.is_file() {
         let mut runtime = std::ffi::OsString::from("quickjs:");
@@ -569,6 +685,36 @@ mod tests {
         }
     }
 
+    /// With the yt-dlp of this computer: `cargo test -p catbox-desktop -- --ignored`
+    #[test]
+    #[ignore = "needs the internet and yt-dlp"]
+    fn a_track_comes_through_a_free_proxy() {
+        let dir = std::env::temp_dir().join("catbox-player-proxy-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = program(&dir).unwrap();
+        let tool = Tool {
+            program,
+            through: Through::Free,
+        };
+        let link = "https://www.youtube.com/watch?v=jNQXAC9IVRw";
+        let stop = AtomicBool::new(false);
+        let found = find(&tool, link, Site::YouTube, &stop).unwrap();
+        let files = fetch(&tool, &found.items[0], &dir, &stop, |_| {}).unwrap();
+        assert!(files[0].path.is_file());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn proxies_are_understood() {
+        let good = |text: &str| proxy(text).unwrap().unwrap();
+        assert!(proxy("  ").unwrap().is_none());
+        assert_eq!(good(" 10.0.0.1:8080 "), "http://10.0.0.1:8080");
+        assert_eq!(good("SOCKS5://a:b@host:1080/"), "socks5://a:b@host:1080");
+        for bad in ["host", "ftp://a:1", "http://:80", "a:0", "a b:1", "a:1/x"] {
+            assert!(proxy(bad).is_err(), "{bad}");
+        }
+    }
+
     #[test]
     fn progress_is_a_share_of_the_whole() {
         assert_eq!(share("512 1024\r\n"), Some(0.5));
@@ -583,6 +729,12 @@ mod tests {
         let text = "WARNING: x\nERROR: [youtube] abc: Video unavailable; please report this\n";
         assert_eq!(problem(text), "Video unavailable");
         assert_eq!(problem(""), "yt-dlp did not work");
+        assert!(is_hopeless(&problem(text)));
+        assert!(!is_hopeless("Video unavailable. Blocked in your country"));
+
+        assert!(!is_hopeless(
+            "Tunnel connection failed: 503 Service Unavailable"
+        ));
         assert!(problem("ERROR: [DRM] The requested site").contains("Search"));
     }
 }

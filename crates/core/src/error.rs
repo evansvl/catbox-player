@@ -38,6 +38,11 @@ pub enum Error {
     Tags { path: PathBuf, message: String },
     #[error("downloaded file {0} does not match its checksum")]
     Checksum(String),
+    /// Nobody waits for it any more.
+    #[error("stopped")]
+    Stopped,
+    #[error("no free proxy works right now, try again later")]
+    NoProxy,
     #[error("lyrics search: {0}")]
     Lyrics(String),
     #[error("database error: {0}")]

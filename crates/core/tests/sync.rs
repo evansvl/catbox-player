@@ -929,3 +929,58 @@ fn a_change_of_a_playlist_keeps_what_others_did() {
     assert!(!add(&mut device, 0), "it does not come back");
     assert!(device.library.playlists().unwrap().is_empty());
 }
+
+#[test]
+fn a_track_for_later_can_be_stopped_and_lets_others_go_first() {
+    use catbox_core::Downloader;
+    use std::io::Read;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    let server = FakeCatbox::start(HASH);
+    let device = Device::new(&server);
+    let (later, later_data) = big_track(&server, "aaaaaa.flac", 3_000_000);
+    let (played, _) = big_track(&server, "bbbbbb.flac", 1_000_000);
+    let cache = Arc::new(Cache::open(device.dir.path().join("tracks")).unwrap());
+    let downloader = Downloader::new(device.catbox.clone(), cache.clone());
+    server.state().speed = Some(300_000);
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    let waiting = std::thread::spawn({
+        let (downloader, later, cancel) = (downloader.clone(), later.clone(), cancel.clone());
+        move || downloader.fetch(&later, &cancel)
+    });
+    std::thread::sleep(Duration::from_millis(600));
+    cancel.store(true, Ordering::Relaxed);
+    assert!(waiting.join().unwrap().is_err());
+    std::thread::sleep(Duration::from_millis(700));
+    let asked = server.state().ranges.len();
+    std::thread::sleep(Duration::from_millis(700));
+    assert_eq!(server.state().ranges.len(), asked, "it asks for no more");
+    let part = device.dir.path().join("tracks/aaaaaa.flac.part");
+    let kept = fs::metadata(&part).unwrap().len();
+    assert!(kept > 0 && kept < 3_000_000, "{kept}");
+
+    // It goes on from there, but after what is played.
+    let waiting = std::thread::spawn({
+        let (downloader, later) = (downloader.clone(), later.clone());
+        move || downloader.fetch(&later, &AtomicBool::new(false))
+    });
+    let mut reader = downloader.open(&played, Arc::default()).unwrap();
+    reader.read_to_end(&mut Vec::new()).unwrap();
+    assert!(cache.get(&later.file).is_none(), "it had to wait");
+    drop(reader);
+    server.state().speed = None;
+    waiting.join().unwrap().unwrap();
+    assert!(fs::read(cache.get(&later.file).unwrap()).unwrap() == later_data);
+
+    // One that is stopped while somebody plays it arrives all the same.
+    cache.remove(&later.file).unwrap();
+    server.state().speed = Some(1_000_000);
+    let mut reader = downloader.open(&later, Arc::default()).unwrap();
+    assert!(downloader.fetch(&later, &AtomicBool::new(true)).is_err());
+    let mut data = Vec::new();
+    reader.read_to_end(&mut data).unwrap();
+    assert!(data == later_data);
+}

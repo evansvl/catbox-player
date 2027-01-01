@@ -1930,6 +1930,11 @@ impl App {
         if let Ok(Some(limit)) = library.setting("cache_limit") {
             CACHE_LIMIT.store(limit, Ordering::Relaxed);
         }
+        if let Ok(Some(proxy)) = library.setting::<String>("proxy") {
+            self.windows.import.set_proxy(proxy.into());
+        }
+        let way = library.setting("proxy_way").ok().flatten();
+        self.windows.import.set_through(way.unwrap_or(0));
         let automatic = library.setting("auto_lyrics").ok().flatten();
         self.windows
             .settings

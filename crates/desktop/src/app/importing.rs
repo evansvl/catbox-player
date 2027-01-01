@@ -16,6 +16,8 @@ pub(super) struct Importing {
     rows: Rc<VecModel<ImportRow>>,
     /// Counts searches, so that a late answer to an old one is left out.
     search: u64,
+    /// Set to end the search that is going on.
+    stop_search: Arc<AtomicBool>,
     /// Set to end the import that is going on.
     stop: Option<Arc<AtomicBool>>,
 }
@@ -46,6 +48,19 @@ impl App {
             }
             app.count_chosen();
         }));
+        let weak = Rc::downgrade(self);
+        window.on_through_chosen(move |way| {
+            if let Some(app) = weak.upgrade() {
+                app.remember("proxy_way", &way);
+                app.stop_search();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        window.on_proxy_edited(move |text| {
+            if let Some(app) = weak.upgrade() {
+                app.remember("proxy", &text.as_str());
+            }
+        });
         let weak = Rc::downgrade(self);
         window.on_toggle(move |i| {
             let Some(app) = weak.upgrade() else { return };
@@ -84,30 +99,68 @@ impl App {
         });
     }
 
+    /// What to run, or nothing if it cannot be.
+    fn tool(&self) -> Option<fetch::Tool> {
+        let window = &self.windows.import;
+        let Some(program) = fetch::program(&self.tools) else {
+            window.set_has_program(false);
+            return None;
+        };
+        let through = match window.get_through() {
+            0 => Ok(fetch::Through::Nothing),
+            1 => Ok(fetch::Through::Free),
+            _ => fetch::proxy(&window.get_proxy())
+                .map(|proxy| proxy.map_or(fetch::Through::Nothing, fetch::Through::Own)),
+        };
+        match through {
+            Ok(through) => Some(fetch::Tool { program, through }),
+            Err(error) => {
+                self.import_status(&error.to_string(), true);
+                None
+            }
+        }
+    }
+
+    /// Lets the next one start at once, as this one may take minutes.
+    fn stop_search(&self) {
+        let mut importing = self.importing.borrow_mut();
+        // Without a search, something else may be busy.
+        if Arc::strong_count(&importing.stop_search) > 1 {
+            importing.stop_search.store(true, Ordering::Relaxed);
+            importing.search += 1;
+            drop(importing);
+            self.windows.import.set_busy(false);
+            self.import_status("", false);
+        }
+    }
+
     fn find_music(&self) {
         let window = &self.windows.import;
         let query = window.get_query().trim().to_owned();
         if query.is_empty() || window.get_busy() {
             return;
         }
-        let Some(program) = fetch::program(&self.tools) else {
-            window.set_has_program(false);
-            return;
-        };
+        let Some(tool) = self.tool() else { return };
         let site = match window.get_soundcloud() {
             true => Site::SoundCloud,
             false => Site::YouTube,
         };
         self.show_music(fetch::Found::default());
-        self.import_status("Looking…", false);
+        let looking = match tool.through {
+            fetch::Through::Free => "Looking through a free proxy. Finding one can take a minute…",
+            _ => "Looking…",
+        };
+        self.import_status(looking, false);
         window.set_busy(true);
+        let stop = Arc::new(AtomicBool::new(false));
         let search = {
             let mut importing = self.importing.borrow_mut();
             importing.search += 1;
+            importing.stop_search = stop.clone();
             importing.search
         };
         std::thread::spawn(move || {
-            let result = fetch::find(&program, &query, site);
+            let result = fetch::find(&tool, &query, site, &stop);
             post(move |app| {
                 if app.importing.borrow().search != search {
                     return;
@@ -161,10 +214,7 @@ impl App {
         if self.account.borrow().is_none() || self.importing.borrow().stop.is_some() {
             return;
         }
-        let Some(program) = fetch::program(&self.tools) else {
-            window.set_has_program(false);
-            return;
-        };
+        let Some(tool) = self.tool() else { return };
         let mut importing = self.importing.borrow_mut();
         let chosen = importing.items.iter().zip(importing.rows.iter());
         let items: Vec<_> = chosen
@@ -181,7 +231,7 @@ impl App {
         window.set_importing(true);
         self.import_status("Starting…", false);
         self.send(Job::Import(Import {
-            program,
+            tool,
             items,
             playlist,
             stop,
@@ -198,6 +248,7 @@ impl App {
 
     /// Gives yt-dlp a moment to end with the player, not after it.
     pub(super) fn end_import(&self) {
+        self.stop_search();
         self.stop_import();
         let started = Instant::now();
         while let Some(stop) = &self.importing.borrow().stop

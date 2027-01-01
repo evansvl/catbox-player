@@ -13,11 +13,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -37,9 +39,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import uniffi.catbox_mobile.Heard
 import uniffi.catbox_mobile.Span
 import uniffi.catbox_mobile.Stats
@@ -56,7 +62,8 @@ fun SettingsScreen(model: PlayerModel) = Page("Settings", model.places::back) {
     var used by remember { mutableStateOf<Long?>(null) }
     var choosing by remember { mutableStateOf(false) }
     var clearing by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { used = model.cacheUsed() }
+    val offline = App.instance.offline
+    LaunchedEffect(offline.state, settings.offline) { used = model.cacheUsed() }
 
     Group("Lyrics") {
         Entry(
@@ -64,9 +71,42 @@ fun SettingsScreen(model: PlayerModel) = Page("Settings", model.places::back) {
             { settings.autoLyrics = !settings.autoLyrics },
         ) { Switch(settings.autoLyrics, { settings.autoLyrics = it }) }
     }
+    var routing by remember { mutableStateOf(false) }
+    Group("Import from other sites") {
+        val server = settings.proxy.substringAfterLast('@').substringAfter("://")
+        Entry(
+            Icons.link, "Proxy", when (server) {
+                "" -> "For when YouTube or SoundCloud do not work on your network"
+                Fetch.FREE -> "Free ones, found automatically"
+                else -> "Through $server"
+            }, { routing = true },
+        )
+    }
+    if (routing) ProxyDialog(settings) { routing = false }
+    var stopping by remember { mutableStateOf(false) }
+    val turn = {
+        if (!settings.offline) settings.offline = true
+        else if ((used ?: 0) > settings.cacheLimit) stopping = true
+        else settings.offline = false
+    }
     Group("Storage") {
-        val taken = used?.let { "${space(it)} of ${space(settings.cacheLimit)} used" }.orEmpty()
-        Entry(Icons.storage, "Space for music", taken, { choosing = true })
+        Entry(
+            Icons.storage, "Listen offline",
+            if (settings.offline) tell(offline.state) else "Keep all your music on this phone",
+            turn,
+        ) { Switch(settings.offline, { turn() }) }
+        HorizontalDivider(Modifier.padding(start = 78.dp), color = Look.line)
+        if (settings.offline) {
+            Entry(
+                Icons.phone, "Use mobile data", "Download it all without Wi-Fi too",
+                { settings.offlineMobile = !settings.offlineMobile },
+            ) { Switch(settings.offlineMobile, { settings.offlineMobile = it }) }
+            HorizontalDivider(Modifier.padding(start = 78.dp), color = Look.line)
+        }
+        val taken = used?.let {
+            if (settings.offline) "${space(it)} used, as much as it takes" else "${space(it)} of ${space(settings.cacheLimit)} used"
+        }.orEmpty()
+        Entry(Icons.note, "Space for music", taken, { if (!settings.offline) choosing = true })
         HorizontalDivider(Modifier.padding(start = 78.dp), color = Look.line)
         Entry(Icons.trash, "Delete downloaded music", "Songs are downloaded again when you play them", { clearing = true })
     }
@@ -113,8 +153,19 @@ fun SettingsScreen(model: PlayerModel) = Page("Settings", model.places::back) {
         },
         containerColor = Look.bar,
     )
+    if (stopping) Question(
+        "Stop listening offline?",
+        "Only ${space(settings.cacheLimit)} of music stays on this phone. The rest is deleted, and plays over the internet.", "Stop",
+        { stopping = false },
+    ) {
+        scope.launch {
+            model.stopOffline()
+            used = model.cacheUsed()
+        }
+    }
     if (clearing) Question(
-        "Delete downloaded music?", "It stays on catbox, but without internet it will not play.", "Delete",
+        "Delete downloaded music?", "It stays on catbox, but without internet it will not play." +
+            if (settings.offline) " This also turns off listening offline." else "", "Delete",
         { clearing = false },
     ) {
         scope.launch {
@@ -122,6 +173,74 @@ fun SettingsScreen(model: PlayerModel) = Page("Settings", model.places::back) {
             used = model.cacheUsed()
         }
     }
+}
+
+private val HINTS = listOf(
+    "Only importing goes through a proxy, and nothing else does.",
+    "Strangers run these servers. They see that you visit YouTube and SoundCloud, but not what you do there. " +
+        "They are slow, and may not work everywhere.",
+    "HTTP works too. With a password: socks5://name:password@address:port",
+)
+
+/** Where the user says which server importing goes through. */
+@Composable
+fun ProxyDialog(settings: Settings, close: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var way by rememberSaveable {
+        mutableStateOf(if (settings.proxy == "") 0 else if (settings.proxy == Fetch.FREE) 1 else 2)
+    }
+    var text by rememberSaveable { mutableStateOf(settings.proxy.takeIf { it != Fetch.FREE }.orEmpty()) }
+    val chosen = { listOf("", Fetch.FREE, text.trim())[way] }
+    val status = remember { mutableStateOf("") }
+    val bad = remember { mutableStateOf(false) }
+    var job by remember { mutableStateOf<Job?>(null) }
+    fun say(what: String, isBad: Boolean) { status.value = what; bad.value = isBad }
+    AlertDialog(
+        close,
+        confirmButton = {
+            TextButton({
+                runCatching { chosen().also { if (it != Fetch.FREE) Fetch.route(it) } }
+                    .onSuccess { settings.proxy = it; close() }
+                    .onFailure { say(it.message.orEmpty(), true) }
+            }) { Text("Save") }
+        },
+        dismissButton = {
+            TextButton({
+                job?.cancel()
+                say(if (way == 1) "Looking for a free one. This can take a minute…" else "Asking YouTube…", false)
+                val setting = chosen()
+                job = scope.launch {
+                    val result = withContext(Dispatchers.IO) { runCatching { Fetch.check(setting) } }
+                    result.onSuccess { say("It works", false) }.onFailure { say(it.message ?: "It does not work", true) }
+                }
+            }) { Text("Check") }
+        },
+        title = { Text("Proxy") },
+        text = {
+            Column {
+                listOf("None", "Free ones, found automatically", "My own").forEachIndexed { i, name ->
+                    val choose = { way = i; job?.cancel(); say("", false) }
+                    Row(
+                        Modifier.fillMaxWidth().clip(Look.pill).selectable(way == i, onClick = choose),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(way == i, choose)
+                        Text(name)
+                    }
+                }
+                if (way == 2) OutlinedTextField(
+                    text, { text = it; job?.cancel(); say("", false) }, Modifier.fillMaxWidth().padding(vertical = 12.dp), singleLine = true,
+                    label = { Text("socks5://address:port") },
+                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri),
+                )
+                Text(
+                    status.value.ifEmpty { HINTS[way] }, Modifier.padding(top = 8.dp),
+                    color = if (bad.value) Look.error else Look.dim, fontSize = 13.sp,
+                )
+            }
+        },
+        containerColor = Look.bar,
+    )
 }
 
 @Composable
@@ -222,6 +341,15 @@ fun Entry(
         Text(details, color = Look.dim, fontSize = 13.sp, lineHeight = 18.sp)
     }
     control?.invoke()
+}
+
+fun tell(state: Offline.State) = when (state) {
+    Offline.State.Looking -> "Looking what is missing…"
+    is Offline.State.Going -> "Downloading: ${state.here} of ${count(state.count, "song")} are here"
+    is Offline.State.Waiting -> "Waiting for ${if (state.forWifi) "Wi-Fi" else "a network"}. Missing: ${count(state.left, "song")}"
+    is Offline.State.Full -> "There is no room left on this phone. Missing: ${count(state.left, "song")}"
+    is Offline.State.Failed -> "Missing: ${count(state.left, "song")}. It is tried again later. ${state.reason}"
+    is Offline.State.Done -> "All of your music is on this phone"
 }
 
 private fun space(bytes: Long): String {

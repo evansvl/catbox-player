@@ -1,6 +1,7 @@
 //! Tracks downloaded to disk. A file appears under its final name only once it
 //! is complete and verified; interrupted downloads resume.
 
+use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -31,18 +32,19 @@ impl Cache {
 
     /// Returns the cached track, downloading it first if needed.
     pub fn fetch(&self, catbox: &Catbox, track: &Track) -> Result<PathBuf> {
-        self.fetch_with(catbox, track, &|| true, &mut |_| {})
+        self.fetch_with(catbox, track, &|| Ok(true), &mut |_| Ok(()))
     }
 
     /// Like [`fetch`](Self::fetch), reporting how many bytes of the file are
     /// in place. The number drops to zero if the download has to start over.
-    /// It pauses between parts of the file while `may_go` says no.
+    /// It pauses between parts of the file while `may_go` says no. An error of
+    /// either ends it, and the next time it goes on from there.
     pub(crate) fn fetch_with(
         &self,
         catbox: &Catbox,
         track: &Track,
-        may_go: &(dyn Fn() -> bool + Sync),
-        progress: &mut dyn FnMut(u64),
+        may_go: &(dyn Fn() -> Result<bool> + Sync),
+        progress: &mut dyn FnMut(u64) -> Result<()>,
     ) -> Result<PathBuf> {
         if let Some(path) = self.get(&track.file) {
             return Ok(path);
@@ -64,7 +66,7 @@ impl Cache {
         if let Some(path) = self.get(file) {
             return Ok(path);
         }
-        let part = self.download(catbox, file, &mut |_| {})?;
+        let part = self.download(catbox, file, &mut |_| Ok(()))?;
         self.finish(&part, file)
     }
 
@@ -122,6 +124,58 @@ impl Cache {
         Ok(())
     }
 
+    /// Deletes all but the tracks that `wanted` names, what was begun of others
+    /// included. It is asked after looking what is there, so that a track that
+    /// comes meanwhile is safe.
+    pub fn keep_only(&self, wanted: impl FnOnce() -> Result<HashSet<FileName>>) -> Result<()> {
+        let mut found = Vec::new();
+        for entry in fs::read_dir(&self.dir).map_err(|e| Error::file(&self.dir, e))? {
+            let name = entry.map_err(|e| Error::file(&self.dir, e))?.file_name();
+            let name = name.to_str().unwrap_or_default();
+            found.extend(
+                name.strip_suffix(".part")
+                    .unwrap_or(name)
+                    .parse::<FileName>(),
+            );
+        }
+        let wanted = wanted()?;
+        for file in found.iter().filter(|file| !wanted.contains(file)) {
+            self.remove(file)?;
+        }
+        Ok(())
+    }
+
+    /// Moves the tracks of another folder here, also from another disk. What
+    /// does not work out stays there.
+    pub fn take_over(&self, dir: &Path) -> Result<()> {
+        for entry in fs::read_dir(dir).map_err(|e| Error::file(dir, e))? {
+            let from = entry.map_err(|e| Error::file(dir, e))?.path();
+            let name = from.file_name().and_then(|n| n.to_str());
+            let file = name.and_then(|n| n.parse::<FileName>().ok());
+            if let Some(file) = file.filter(|file| self.get(file).is_none()) {
+                let to = self.path(&file);
+                if fs::rename(&from, &to).is_err() {
+                    let half = self.dir.join(format!("{file}.moving"));
+                    let copied = fs::copy(&from, &half).and_then(|_| {
+                        // The time tells when it was last played.
+                        let time = fs::metadata(&from).and_then(|m| m.modified());
+                        let copy = OpenOptions::new().append(true).open(&half);
+                        if let (Ok(time), Ok(copy)) = (time, copy) {
+                            let _ = copy.set_modified(time);
+                        }
+                        fs::rename(&half, &to)
+                    });
+                    if let Err(error) = copied {
+                        remove_if_exists(&half)?;
+                        return Err(Error::file(&from, error));
+                    }
+                }
+            }
+            remove_if_exists(&from)?;
+        }
+        fs::remove_dir(dir).map_err(|e| Error::file(dir, e))
+    }
+
     /// Complete tracks: time of last use, size and name.
     fn files(&self) -> Result<Vec<(Option<SystemTime>, u64, FileName)>> {
         let mut files = Vec::new();
@@ -147,15 +201,15 @@ impl Cache {
         &self,
         catbox: &Catbox,
         track: &Track,
-        may_go: &(dyn Fn() -> bool + Sync),
-        progress: &mut dyn FnMut(u64),
+        may_go: &(dyn Fn() -> Result<bool> + Sync),
+        progress: &mut dyn FnMut(u64) -> Result<()>,
     ) -> Result<Option<PathBuf>> {
         let part = self.part_path(&track.file);
         let mut total = fs::metadata(&part).map_or(0, |m| m.len());
         if total + parts::WORTH > track.size {
             return Ok(None);
         }
-        progress(total);
+        progress(total)?;
         let mut out = OpenOptions::new()
             .create(true)
             .write(true)
@@ -168,8 +222,7 @@ impl Cache {
         let result = parts::download(catbox, &track.file, range, may_go, &mut |data| {
             out.write_all(data).map_err(|e| Error::file(&part, e))?;
             total += data.len() as u64;
-            progress(total);
-            Ok(())
+            progress(total)
         });
         match result {
             Err(Error::UnexpectedResponse(_)) => return Ok(None),
@@ -183,7 +236,7 @@ impl Cache {
         &self,
         catbox: &Catbox,
         file: &FileName,
-        progress: &mut dyn FnMut(u64),
+        progress: &mut dyn FnMut(u64) -> Result<()>,
     ) -> Result<PathBuf> {
         let part = self.part_path(file);
         let have = fs::metadata(&part).map_or(0, |m| m.len());
@@ -196,7 +249,7 @@ impl Cache {
         let resumed = response.status() == StatusCode::PARTIAL_CONTENT;
         let mut total = if resumed { have } else { 0 };
         let expected = response.content_length().map(|n| n + total);
-        progress(total);
+        progress(total)?;
         // Starting over truncates instead of recreating: a reader may already
         // hold the file open. Append mode would not do, as Windows refuses to
         // change the length of a file opened that way.
@@ -218,7 +271,7 @@ impl Cache {
             out.write_all(&buffer[..n])
                 .map_err(|e| Error::file(&part, e))?;
             total += n as u64;
-            progress(total);
+            progress(total)?;
         }
         out.sync_all().map_err(|e| Error::file(&part, e))?;
         if expected.is_some_and(|n| n != total) {
@@ -276,5 +329,33 @@ mod tests {
         assert!(cache.add_local(&source, &track, 100).unwrap());
         let copy = cache.get(&track.file).unwrap();
         assert_eq!(fs::read(copy).unwrap(), b"sound");
+    }
+
+    #[test]
+    fn tracks_move_in_and_unwanted_ones_leave() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("old");
+        fs::create_dir(&old).unwrap();
+        for name in ["aaaaaa.mp3", "bbbbbb.mp3", "cccccc.mp3.part"] {
+            fs::write(old.join(name), name).unwrap();
+        }
+        let cache = Cache::open(dir.path().join("tracks")).unwrap();
+        let [a, b] = ["aaaaaa.mp3", "bbbbbb.mp3"].map(|n| n.parse::<FileName>().unwrap());
+        fs::write(cache.path(&a), "newer").unwrap();
+        let played = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        let song = OpenOptions::new().append(true).open(old.join("bbbbbb.mp3"));
+        song.unwrap().set_modified(played).unwrap();
+        cache.take_over(&old).unwrap();
+        assert!(!old.exists());
+        assert_eq!(fs::read(cache.get(&a).unwrap()).unwrap(), b"newer");
+        assert_eq!(fs::read(cache.get(&b).unwrap()).unwrap(), b"bbbbbb.mp3");
+        let time = fs::metadata(cache.path(&b)).unwrap().modified().unwrap();
+        assert_eq!(time, played);
+
+        fs::write(cache.part_path(&a), "half").unwrap();
+        fs::write(cache.part_path(&"dddddd.mp3".parse().unwrap()), "half").unwrap();
+        cache.keep_only(|| Ok(HashSet::from([b.clone()]))).unwrap();
+        assert!(cache.get(&b).is_some());
+        assert_eq!(fs::read_dir(&cache.dir).unwrap().count(), 1);
     }
 }

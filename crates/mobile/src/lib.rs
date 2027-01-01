@@ -62,6 +62,14 @@ pub struct Song {
     pub on_device: bool,
 }
 
+/// A song that is not on this device.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct Missing {
+    pub file: String,
+    /// In bytes.
+    pub size: u64,
+}
+
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct SongList {
     pub id: String,
@@ -161,7 +169,8 @@ pub struct Core {
 
 #[uniffi::export]
 impl Core {
-    /// `files` is for the library, `cache` for what can be downloaded again.
+    /// `files` is for the library and the music, `cache` for what the system may
+    /// delete.
     /// A `server` other than catbox is for tests.
     #[uniffi::constructor]
     pub fn open(files: &str, cache: &str, server: Option<String>) -> Result<Arc<Self>> {
@@ -169,13 +178,24 @@ impl Core {
         catbox_core::account::create_private_dir(files)?;
         let covers = Path::new(cache).join("covers");
         std::fs::create_dir_all(&covers)?;
+        let tracks = files.join("tracks");
+        // Up to 0.3.0, music was where the system may delete it.
+        let old = Path::new(cache).join("tracks");
+        let moved = !old.exists() || std::fs::rename(&old, &tracks).is_ok();
+        let cache = Arc::new(Cache::open(tracks)?);
+        if !moved {
+            // Newer versions of Android count both places apart, so that all has
+            // to be copied. What fails is tried again the next time.
+            let cache = cache.clone();
+            std::thread::spawn(move || cache.take_over(&old));
+        }
         let database = files.join("library.db");
         Ok(Arc::new(Self {
             library: Mutex::new(Library::open(&database)?),
             syncing: Mutex::new(Library::open(&database)?),
             adding: Mutex::new(Library::open(&database)?),
             session: Mutex::new(None),
-            cache: Arc::new(Cache::open(Path::new(cache).join("tracks"))?),
+            cache,
             covers,
             endpoints: server.map_or_else(Endpoints::default, |url| Endpoints::at(&url)),
         }))
@@ -501,6 +521,38 @@ impl Core {
         Ok(())
     }
 
+    /// The songs that would not play without a network, liked ones first.
+    pub fn missing(&self) -> Result<Vec<Missing>> {
+        let library = lock(&self.library);
+        let liked = library.liked()?;
+        let mut tracks = library.tracks()?;
+        drop(library);
+        tracks.retain(|track| self.cache.get(&track.file).is_none());
+        tracks.sort_by_key(|track| !liked.contains(&track.file));
+        let missing = |track: Track| Missing {
+            size: track.size,
+            file: track.file.into(),
+        };
+        Ok(tracks.into_iter().map(missing).collect())
+    }
+
+    /// Gets a song to have it without a network.
+    pub fn download(&self, file: &str) -> Result<Arc<Download>> {
+        Ok(Arc::new(Download {
+            track: self.track(file)?,
+            downloader: self.session()?.downloader.clone(),
+            cancel: AtomicBool::new(false),
+        }))
+    }
+
+    /// Deletes downloaded songs that are no longer in the library.
+    pub fn forget_removed(&self) -> Result<()> {
+        Ok(self.cache.keep_only(|| {
+            let tracks = lock(&self.library).tracks()?;
+            Ok(tracks.into_iter().map(|track| track.file).collect())
+        })?)
+    }
+
     /// The latest version of the player if it is newer than `current`.
     pub fn newer_version(&self, current: &str) -> Result<Option<String>> {
         let latest = releases::latest()?.filter(|latest| latest.is_newer_than(current));
@@ -516,6 +568,14 @@ impl Core {
     /// until the others take up no more than `max_bytes`.
     pub fn trim_cache(&self, max_bytes: u64, keep: Vec<String>) -> Result<()> {
         let keep: Vec<_> = keep.iter().filter_map(|file| file.parse().ok()).collect();
+        if max_bytes == 0 {
+            // With what has come only in part, unless it is still coming.
+            let session = self.session().ok();
+            return Ok(self.cache.keep_only(|| {
+                let running = session.iter().flat_map(|s| s.downloader.running());
+                Ok(keep.into_iter().chain(running).collect())
+            })?);
+        }
         Ok(self.cache.trim(max_bytes, &keep)?)
     }
 
@@ -619,6 +679,19 @@ pub struct Sound {
     cancel: Arc<AtomicBool>,
 }
 
+/// The address and port of a stranger's proxy that reaches YouTube. Finding one
+/// takes up to a minute. Only for encrypted connections.
+#[uniffi::export]
+pub fn free_proxy() -> Result<String> {
+    Ok(catbox_core::proxies::FREE.get(&AtomicBool::new(false))?)
+}
+
+/// Says that it does not work any more.
+#[uniffi::export]
+pub fn give_up_proxy(address: &str) {
+    catbox_core::proxies::FREE.give_up(address);
+}
+
 #[uniffi::export]
 impl Sound {
     pub fn length(&self) -> u64 {
@@ -637,6 +710,27 @@ impl Sound {
     }
 
     /// Makes a `read` that waits fail, from any thread.
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+/// A song on its way to this device.
+#[derive(uniffi::Object)]
+pub struct Download {
+    track: Track,
+    downloader: Downloader,
+    cancel: AtomicBool,
+}
+
+#[uniffi::export]
+impl Download {
+    /// Returns when the song is there. What is played goes first.
+    pub fn finish(&self) -> Result<()> {
+        Ok(self.downloader.fetch(&self.track, &self.cancel)?)
+    }
+
+    /// Makes `finish` fail, from any thread. What has come is kept.
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
     }

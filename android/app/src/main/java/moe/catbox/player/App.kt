@@ -18,6 +18,7 @@ class App : Application() {
     val settings by lazy { Settings(this) }
     val looks by lazy { Looks(this) }
     val sync by lazy { Sync(this) }
+    val offline by lazy { Offline(this) }
     val uploads = Uploads()
     val sleep = MutableStateFlow<Sleep?>(null)
     /** Whether the app is on screen. */
@@ -26,9 +27,17 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        offline.start()
         // Left there if the phone went off during an upload.
         val left = cacheDir.resolve("incoming").listFiles().orEmpty()
         if (left.isNotEmpty()) thread { left.forEach(File::deleteRecursively) }
+    }
+
+    /** How much room music may take now. Looks at the disk. */
+    fun room(): Long {
+        if (!settings.offline) return settings.cacheLimit
+        val free = filesDir.usableSpace - Offline.SPARE
+        return (core.cacheUsed().toLong() + free).coerceAtLeast(settings.cacheLimit)
     }
 
     /** Builds for testing can be pointed at the server of the tests. */

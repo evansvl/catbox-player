@@ -19,6 +19,7 @@ pub mod model;
 mod names;
 mod parts;
 pub mod plays;
+pub mod proxies;
 pub mod releases;
 mod store;
 pub mod sync;

@@ -34,8 +34,7 @@ pub enum Job {
 }
 
 pub struct Import {
-    /// See [`fetch::program`].
-    pub program: PathBuf,
+    pub tool: fetch::Tool,
     pub items: Vec<fetch::Item>,
     /// Also make a playlist of this name.
     pub playlist: Option<String>,
@@ -313,7 +312,7 @@ impl Worker {
         std::fs::create_dir_all(&self.incoming)?;
         self.status(&format!("Downloading {what}…"));
         let fetched = fetch::fetch(
-            &import.program,
+            &import.tool,
             item,
             &self.incoming,
             &import.stop,

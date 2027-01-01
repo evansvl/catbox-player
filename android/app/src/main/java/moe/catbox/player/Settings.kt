@@ -20,8 +20,14 @@ class Settings(context: Context) {
 
     /** Ask the lyrics database without being told to, as the desktop has it: off at first. */
     var autoLyrics by keep("auto_lyrics", false, String::toBoolean)
+    /** For importing: as `socks5://name:password@address:port`, [Fetch.FREE], or empty. */
+    var proxy by keep("proxy", "") { it }
     var updates by keep("updates", true, String::toBoolean)
     var cacheLimit by keep("cache_limit", 2_500_000_000, String::toLong)
+    /** Keep all music on this phone. */
+    var offline by keep("offline", false, String::toBoolean)
+    /** Get it over mobile data too. */
+    var offlineMobile by keep("offline_mobile", false, String::toBoolean)
     var leveling by keep("leveling", Leveling.OFF, Leveling::valueOf)
     /** In dB, for every song. */
     var preamp by keep("preamp", 0f, String::toFloat)

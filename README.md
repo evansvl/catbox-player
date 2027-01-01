@@ -19,7 +19,7 @@ Upload your songs once and listen on every computer and Android phone,<br>with p
 ## What it does
 
 - **Plays right away.** A track starts before it has fully downloaded, and what you played stays on disk for when you are offline.
-- **Brings music in** from YouTube, SoundCloud, Bandcamp and [many other sites](https://github.com/evansvl/catbox-player/wiki/Importing-music), by a link or a search.
+- **Brings music in** from YouTube, SoundCloud, Bandcamp and [many other sites](https://github.com/evansvl/catbox-player/wiki/Importing-music), by a link or a search, and through a proxy where YouTube is blocked.
 - **Keeps devices in step.** Likes, playlists, lyrics and statistics are the same everywhere, and encrypted on the way.
 - **Shows lyrics**, line by line, from the file or found online.
 - **Looks how you want.** Pick one of the ready looks or write your own.
@@ -77,7 +77,7 @@ The Android app has the same library as your computer, with your likes, playlist
 - **Shares** tracks and playlists with friends, as a link.
 - **Keeps your library tidy.** Edit details, find lyrics, remove songs, and choose several at once.
 - **Looks and sounds how you want.** The looks of the computer, an editor for your own, an equalizer, equal loudness and crossfade.
-- **Works offline** for everything you have played.
+- **Works offline.** What you played stays on the phone, and one switch in the settings keeps all your music there.
 - **Fits in.** With themed icons turned on, Android 13 and newer give the icon the colors of your wallpaper.
 
 The mini player, the see-through window and the Discord status are only on the computer.

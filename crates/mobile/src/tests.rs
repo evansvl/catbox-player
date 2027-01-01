@@ -317,3 +317,80 @@ fn the_filter_works_on_samples_of_android() {
     let lowered = loudest(&filter.process(tone)).unwrap();
     assert!((1800..2300).contains(&lowered), "{lowered}");
 }
+
+#[test]
+fn all_music_can_be_kept_on_the_phone() {
+    let server = FakeCatbox::start(USERHASH);
+    let dir = tempfile::tempdir().unwrap();
+    let computer = core(&dir.path().join("computer"), &server.url);
+    let code = computer.create(USERHASH).unwrap();
+    let told = Arc::new(Told::default());
+    let mut files = Vec::new();
+    for seed in 1..=3 {
+        let song = dir.path().join(format!("Song {seed}.wav"));
+        std::fs::write(&song, fake_catbox::wav(seed)).unwrap();
+        let added = computer.add(song.to_str().unwrap(), 0, told.clone());
+        files.push(added.unwrap().file);
+    }
+    computer.set_liked(vec![files[2].clone()], true).unwrap();
+    computer.sync().unwrap();
+
+    let home = dir.path().join("phone");
+    let phone = core(&home, &server.url);
+    phone.join(&code).unwrap();
+    let missing = phone.missing().unwrap();
+    assert_eq!((missing.len(), &missing[0].file), (3, &files[2]));
+    assert_eq!(missing[0].size, fake_catbox::wav(3).len() as u64);
+    for song in &missing {
+        phone.download(&song.file).unwrap().finish().unwrap();
+    }
+    assert!(phone.missing().unwrap().is_empty());
+    let stopped = phone.download(&files[0]).unwrap();
+    stopped.cancel();
+    stopped.finish().expect("it is there already");
+
+    computer.remove(vec![files[0].clone()]).unwrap();
+    computer.sync().unwrap();
+    phone.sync().unwrap();
+    let all = phone.cache_used().unwrap();
+    phone.forget_removed().unwrap();
+    assert!(phone.cache_used().unwrap() < all);
+    assert!(phone.missing().unwrap().is_empty());
+
+    let (old, new) = (home.join("cache/tracks"), home.join("files/tracks"));
+    // The next song is on its way while all is deleted.
+    phone.trim_cache(0, vec![files[1].clone()]).unwrap();
+    let long = dir.path().join("Long.wav");
+    let sound = [fake_catbox::wav(4), vec![0; 600_000]].concat();
+    std::fs::write(&long, sound).unwrap();
+    let added = computer.add(long.to_str().unwrap(), 0, told.clone());
+    let long = added.unwrap().file;
+    computer.sync().unwrap();
+    phone.sync().unwrap();
+    server.state().speed = Some(200_000);
+    phone.prefetch(&long).unwrap();
+    let wait_for = |file: String| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !new.join(&file).exists() {
+            assert!(std::time::Instant::now() < end, "no {file}");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    wait_for(format!("{long}.part"));
+    phone.trim_cache(0, Vec::new()).unwrap();
+    assert!(!new.join(&files[1]).exists());
+    wait_for(long);
+    server.state().speed = None;
+    for file in &files[1..] {
+        phone.download(file).unwrap().finish().unwrap();
+    }
+
+    // An update finds the music where 0.3.0 had it.
+    drop(phone);
+    std::fs::rename(&new, &old).unwrap();
+    let phone = core(&home, &server.url);
+    assert!(phone.missing().unwrap().is_empty() && !old.exists());
+    std::fs::write(new.join("aaaaaa.mp3.part"), "half").unwrap();
+    phone.trim_cache(0, vec![files[1].clone()]).unwrap();
+    assert_eq!(std::fs::read_dir(&new).unwrap().count(), 1);
+}

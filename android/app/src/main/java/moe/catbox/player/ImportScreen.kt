@@ -25,6 +25,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -116,6 +117,17 @@ fun ImportScreen(model: PlayerModel) = Column(Modifier.fillMaxSize().imePadding(
         }
     }
     val items = found?.items
+    val settings = model.settings
+    val free = settings.proxy == Fetch.FREE
+    var routing by remember { mutableStateOf(false) }
+    if (routing) ProxyDialog(settings) { routing = false }
+    if (problem != null) Row(Modifier.padding(horizontal = 8.dp)) {
+        if (!free) TextButton({ settings.proxy = Fetch.FREE; import.search() }) { Text("Try free proxies") }
+        TextButton({ routing = true }) { Text("Proxy settings") }
+    }
+    if (busy && free) return@Column Text(
+        "Going through a free proxy. Finding one can take a minute.", Modifier.padding(20.dp, 8.dp), Look.dim,
+    )
     if (items == null || items.isEmpty()) return@Column Text(
         problem ?: if (items != null) "Nothing found" else
             "Paste a link to a track or a playlist from YouTube, SoundCloud or Bandcamp, or share it to the player from " +

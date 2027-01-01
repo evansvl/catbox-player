@@ -504,6 +504,11 @@ export component ImportWindow inherits ToolWindow {
     min-height: 360px;
     in-out property <string> query <=> field.text;
     in-out property <bool> soundcloud;
+    // 0 for no proxy, 1 for free ones, 2 for the one below.
+    in-out property <int> through;
+    callback through-chosen(int);
+    in-out property <string> proxy;
+    callback proxy-edited(string);
     in property <bool> has-program;
     in property <[ImportRow]> found;
     in property <int> chosen;
@@ -546,6 +551,27 @@ export component ImportWindow inherits ToolWindow {
         Text { text: "Search words on"; color: Theme.dim; vertical-alignment: center; horizontal-stretch: 0; }
         Choice { text: "YouTube"; selected: !root.soundcloud; clicked => { root.soundcloud = false; } }
         Choice { text: "SoundCloud"; selected: root.soundcloud; clicked => { root.soundcloud = true; } }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        Text { text: "Proxy"; color: Theme.dim; vertical-alignment: center; horizontal-stretch: 0; }
+        for name[i] in ["None", "Free ones", "My own"]: Choice {
+            text: name;
+            selected: root.through == i;
+            clicked => { root.through = i; root.through-chosen(i); }
+        }
+    }
+    if root.through == 2: Field {
+        text <=> root.proxy;
+        placeholder-text: "socks5://address:port or http://address:port";
+        clearable: true;
+        edited(text) => { root.proxy-edited(text); }
+    }
+    if root.through == 1: Text {
+        text: "Free proxies are found automatically. Strangers run them: they see which sites you visit, but not what you do there. They are slow, and may not work everywhere.";
+        color: Theme.faint;
+        font-size: 11px;
+        wrap: word-wrap;
     }
     Rectangle {
         vertical-stretch: 1;

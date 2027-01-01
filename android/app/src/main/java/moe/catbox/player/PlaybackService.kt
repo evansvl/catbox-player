@@ -185,7 +185,7 @@ class PlaybackService : MediaSessionService() {
             try {
                 val core = (application as App).core
                 next?.let(core::prefetch)
-                core.trimCache((application as App).settings.cacheLimit.toULong(), listOfNotNull(current, next))
+                core.trimCache((application as App).room().toULong(), listOfNotNull(current, next))
             } catch (_: Failure) {
                 // It is tried again when the track is played.
             }

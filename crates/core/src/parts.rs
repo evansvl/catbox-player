@@ -71,12 +71,12 @@ impl Shared {
 }
 
 /// Gets a file from `from` to `size`, giving its bytes to `write` in order.
-/// Parts are only asked for while `may_go` says so.
+/// Parts are only asked for while `may_go` says so; its error ends it all.
 pub(crate) fn download(
     catbox: &Catbox,
     file: &FileName,
     (from, size): (u64, u64),
-    may_go: &(dyn Fn() -> bool + Sync),
+    may_go: &(dyn Fn() -> Result<bool> + Sync),
     write: &mut dyn FnMut(&[u8]) -> Result<()>,
 ) -> Result<()> {
     let shared = Shared {
@@ -108,7 +108,11 @@ pub(crate) fn download(
 }
 
 /// The next part to ask for, once it is not too far ahead.
-fn take(shared: &Shared, size: u64, may_go: &(dyn Fn() -> bool + Sync)) -> Option<(u64, u64)> {
+fn take(
+    shared: &Shared,
+    size: u64,
+    may_go: &(dyn Fn() -> Result<bool> + Sync),
+) -> Option<(u64, u64)> {
     let mut state = shared.lock();
     loop {
         if state.stopped.is_some() || state.untaken >= size {
@@ -116,11 +120,20 @@ fn take(shared: &Shared, size: u64, may_go: &(dyn Fn() -> bool + Sync)) -> Optio
         }
         if state.untaken - state.written >= AHEAD {
             state = shared.wait(state);
-        } else if may_go() {
-            break;
-        } else {
-            let waited = shared.changed.wait_timeout(state, TURN);
-            state = waited.unwrap_or_else(|e| e.into_inner()).0;
+            continue;
+        }
+        match may_go() {
+            Ok(true) => break,
+            Ok(false) => {
+                let waited = shared.changed.wait_timeout(state, TURN);
+                state = waited.unwrap_or_else(|e| e.into_inner()).0;
+            }
+            Err(error) => {
+                state.stopped.get_or_insert(error);
+                drop(state);
+                shared.changed.notify_all();
+                return None;
+            }
         }
     }
     let start = state.untaken;

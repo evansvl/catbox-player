@@ -69,6 +69,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         App.instance.visible = true
+        App.instance.offline.look()
     }
 
     override fun onStop() {

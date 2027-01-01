@@ -201,7 +201,7 @@ class UploadService : Service() {
                 is Wanted.Online -> {
                     var percent = -1
                     Fetch.fetch(wanted.item, folder) { done ->
-                        if (!scope.isActive) throw IOException("stopped")
+                        if (!scope.isActive) throw Fetch.Final("stopped")
                         if (percent != (done * 100).toInt()) {
                             percent = (done * 100).toInt()
                             tell(done * start)
@@ -209,7 +209,7 @@ class UploadService : Service() {
                     }
                 }
             }
-            val result = app.core.add(copy.path, app.settings.cacheLimit.toULong(), object : Progress {
+            val result = app.core.add(copy.path, app.room().toULong(), object : Progress {
                 override fun sent(done: Float) = tell(start + done * (1 - start))
             })
             if (online != null) {

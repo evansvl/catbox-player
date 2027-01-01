@@ -48,8 +48,10 @@ struct Progress {
     changed: Condvar,
     /// How many readers play it.
     players: AtomicUsize,
-    /// The number of the last request for it.
+    /// The number of the last request for it. Zero if it is only for later.
     request: AtomicU64,
+    /// Whoever wanted it for later does not any more.
+    given_up: AtomicBool,
 }
 
 #[derive(Default)]
@@ -64,8 +66,27 @@ impl Progress {
         (played, self.request.load(Ordering::Relaxed))
     }
 
+    fn is_unwanted(&self) -> bool {
+        self.given_up.load(Ordering::Relaxed) && self.request.load(Ordering::Relaxed) == 0
+    }
+
+    fn check(&self) -> Result<(), Error> {
+        match self.is_unwanted() {
+            true => Err(Error::Stopped),
+            false => Ok(()),
+        }
+    }
+
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Not for long, to notice cancellation, which does not notify.
+    fn wait<'a>(&self, state: MutexGuard<'a, State>) -> MutexGuard<'a, State> {
+        self.changed
+            .wait_timeout(state, Duration::from_millis(50))
+            .unwrap_or_else(|e| e.into_inner())
+            .0
     }
 
     fn update(&self, change: impl FnOnce(&mut State)) {
@@ -90,11 +111,42 @@ impl Downloader {
         &self.inner.cache
     }
 
+    /// Tracks on their way that somebody still waits for.
+    pub fn running(&self) -> Vec<FileName> {
+        let active = self.inner.active();
+        let wanted = active
+            .iter()
+            .filter(|(_, progress)| !progress.is_unwanted());
+        wanted.map(|(file, _)| file.clone()).collect()
+    }
+
     /// Starts downloading a track unless it is cached or on its way. It waits
     /// for those that are played and for later requests.
     pub fn prefetch(&self, track: &Track) {
         if self.inner.cache.get(&track.file).is_none() {
             self.start(track);
+        }
+    }
+
+    /// Downloads a track to have it later, after all that others ask for, and
+    /// waits until it is there. Setting `cancel` ends the wait, and the
+    /// download too if nobody else wants it.
+    pub fn fetch(&self, track: &Track, cancel: &AtomicBool) -> io::Result<()> {
+        if self.inner.cache.get(&track.file).is_some() {
+            return Ok(());
+        }
+        let progress = self.start_as(track, 0);
+        let mut state = progress.lock();
+        loop {
+            match &state.finished {
+                Some(Ok(())) => return Ok(()),
+                Some(Err(message)) => return Err(io::Error::other(message.clone())),
+                None if cancel.load(Ordering::Relaxed) => {
+                    progress.given_up.store(true, Ordering::Relaxed);
+                    return Err(io::Error::other("cancelled"));
+                }
+                None => state = progress.wait(state),
+            }
         }
     }
 
@@ -167,9 +219,14 @@ impl Downloader {
 
     fn start(&self, track: &Track) -> Arc<Progress> {
         let request = self.inner.requests.fetch_add(1, Ordering::Relaxed);
+        self.start_as(track, request + 1)
+    }
+
+    fn start_as(&self, track: &Track, request: u64) -> Arc<Progress> {
         let mut active = self.inner.active();
         if let Some(progress) = active.get(&track.file) {
-            progress.request.store(request, Ordering::Relaxed);
+            progress.request.fetch_max(request, Ordering::Relaxed);
+            progress.given_up.store(false, Ordering::Relaxed);
             return progress.clone();
         }
         let progress = Arc::new(Progress::default());
@@ -177,10 +234,18 @@ impl Downloader {
         active.insert(track.file.clone(), progress.clone());
         let (inner, track, shared) = (self.inner.clone(), track.clone(), progress.clone());
         thread::spawn(move || {
-            let result = download(&inner, &track, &shared);
-            // Out of the table first, so that a reader seeing the failure can
-            // start a new download.
-            inner.active().remove(&track.file);
+            let result = loop {
+                let result = download(&inner, &track, &shared);
+                let mut active = inner.active();
+                // Somebody may have asked for it just when it stopped.
+                if matches!(result, Err(Error::Stopped)) && !shared.is_unwanted() {
+                    continue;
+                }
+                // Out of the table first, so that a reader seeing the failure
+                // can start a new download.
+                active.remove(&track.file);
+                break result;
+            };
             shared.update(|s| s.finished = Some(result.map_err(|e| e.to_string())));
         });
         progress
@@ -191,13 +256,18 @@ fn download(inner: &Inner, track: &Track, progress: &Progress) -> Result<(), Err
     let mut attempt = 1;
     loop {
         while !inner.is_first(progress) {
+            progress.check()?;
             thread::sleep(TURN);
         }
+        progress.check()?;
         let result = inner.cache.fetch_with(
             &inner.catbox,
             track,
-            &|| inner.is_first(progress),
-            &mut |available| progress.update(|s| s.available = available),
+            &|| progress.check().map(|()| inner.is_first(progress)),
+            &mut |available| {
+                progress.update(|s| s.available = available);
+                progress.check()
+            },
         );
         match result {
             Err(error) if error.is_transient() && attempt < ATTEMPTS => {
@@ -286,12 +356,7 @@ fn wait_for(progress: &Progress, position: u64, cancel: &AtomicBool) -> io::Resu
             Some(Err(message)) => return Err(io::Error::other(message.clone())),
             None => {}
         }
-        // The timeout is for noticing cancellation, which does not notify.
-        state = progress
-            .changed
-            .wait_timeout(state, Duration::from_millis(50))
-            .unwrap_or_else(|e| e.into_inner())
-            .0;
+        state = progress.wait(state);
     }
 }
 
